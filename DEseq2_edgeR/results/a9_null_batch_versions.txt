@@ -1,0 +1,4 @@
+R version 4.5.0 (2025-04-11)
+DESeq2 1.48.2
+edgeR 4.6.3
+limma 3.64.3

@@ -1,0 +1,16 @@
+Warning messages:
+1: package ‘DESeq2’ was built under R version 4.5.1 
+2: package ‘BiocGenerics’ was built under R version 4.5.1 
+3: package ‘GenomeInfoDb’ was built under R version 4.5.1 
+4: package ‘edgeR’ was built under R version 4.5.1 
+5: package ‘limma’ was built under R version 4.5.1 
+           method          p01         p001    DE      trend fallback
+1        edgeR_QL 8.165029e-03 0.0006844735  0.05         NA       NA
+2      local_useT 1.979529e-04 0.0000000000  0.00 0.04163463        0
+3         local_z 1.417280e-02 0.0029664175 82.40 0.04163463        0
+4 parametric_useT 6.131914e-05 0.0000000000  0.00 0.05810700        0
+5    parametric_z 7.039428e-03 0.0012120450 11.45 0.05810700        0
+           parametric        local
+DE       427.00000000 822.00000000
+trend      0.04455148   0.03085131
+fallback   0.00000000   0.00000000

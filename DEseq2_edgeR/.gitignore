@@ -1,0 +1,13 @@
+data/
+__pycache__/
+*.aux
+*.bbl
+*.bcf
+*.blg
+*.fdb_latexmk
+*.fls
+*.log
+!results/*.log
+*.out
+*.run.xml
+*.toc

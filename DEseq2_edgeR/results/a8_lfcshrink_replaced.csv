@@ -1,0 +1,13 @@
+"dataset","type","useReplaced","genes","refit","refit_sig","flips_refit","flips_refit_sig","larger_than_mle","max_abs_shrunk_refit","max_abs_mle_refit","message","sign_warning"
+"Issue #136 example (8 v 8)","apeglm",FALSE,2000,66,24,36,15,61,10.5,3.39,TRUE,TRUE
+"Issue #136 example (8 v 8)","apeglm",TRUE,2000,66,24,0,0,0,2.76,3.39,FALSE,FALSE
+"Issue #136 example (8 v 8)","normal",FALSE,2000,66,24,36,15,60,6.57,3.39,TRUE,TRUE
+"Issue #136 example (8 v 8)","normal",TRUE,2000,66,24,0,0,0,2.18,3.39,FALSE,FALSE
+"Simulation (7 v 7, outliers in 3% of genes)","apeglm",FALSE,5000,148,7,68,4,147,3.31,1.14,TRUE,TRUE
+"Simulation (7 v 7, outliers in 3% of genes)","apeglm",TRUE,5000,148,7,0,0,0,1.06,1.14,FALSE,FALSE
+"Simulation (7 v 7, outliers in 3% of genes)","normal",FALSE,5000,148,7,68,4,147,2.48,1.14,TRUE,TRUE
+"Simulation (7 v 7, outliers in 3% of genes)","normal",TRUE,5000,148,7,0,0,0,0.89,1.14,FALSE,FALSE
+"Bottomly (10 v 11, ~strain)","apeglm",FALSE,13932,4,0,2,0,1,0.84,0.76,TRUE,FALSE
+"Bottomly (10 v 11, ~strain)","apeglm",TRUE,13932,4,0,0,0,0,0.06,0.76,FALSE,FALSE
+"Bottomly (10 v 11, ~strain)","normal",FALSE,13932,4,0,2,0,1,0.5,0.76,TRUE,FALSE
+"Bottomly (10 v 11, ~strain)","normal",TRUE,13932,4,0,0,0,0,0.1,0.76,FALSE,FALSE

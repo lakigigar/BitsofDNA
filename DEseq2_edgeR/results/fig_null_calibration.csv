@@ -1,0 +1,6 @@
+"method","final_disp","p01","p001"
+"DESeq2 parametric",0.09496902479223,0.016375,0.0025
+"DESeq2 local",0.0782418512418279,0.0265,0.00525
+"DESeq2 parametric + useT",0.09496902479223,0,0
+"DESeq2 local + useT",0.0782418512418279,0.000125,0
+"edgeR QL",NA,0.010875,0.001125

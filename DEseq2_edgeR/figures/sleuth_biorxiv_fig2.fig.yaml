@@ -1,0 +1,8 @@
+# Reproduced figure (not drawn here), unchanged.
+source: "Pimentel H, Bray NL, Puente S, Melsted P, Pachter L. Differential analysis of RNA-Seq incorporating quantification uncertainty. bioRxiv 058164, 10 June 2016, Figure 2. doi:10.1101/058164"
+license: "CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/)"
+alt: >-
+  Two plots of sensitivity against true false discovery rate at the gene level for sleuth, limma-voom, DESeq2,
+  DESeq, edgeR, EBSeq, Cuffdiff 2 and fold-change ranking on simulated data: (a) the full range, (b) true FDR below
+  0.25. Markers show where each method reported an FDR of 0.01, 0.05 and 0.10. DESeq2's markers lie at a true FDR
+  of about 0.14, 0.20 and 0.24 and edgeR's at about 0.12, 0.18 and 0.21; only sleuth's lie at or below the nominal values.

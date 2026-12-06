@@ -1,0 +1,24 @@
+label: fig:small_sample
+kind: data
+caption: >
+  In small experiments DESeq2's local dispersion trend is biased low and, in
+  simulation, both it and the Normal-reference Wald test are anti-conservative;
+  the real-data null is sensitive to batch. (A) Fitted trend divided by the true
+  dispersion (0.1) in simulations, three replicates per residual df, for the
+  parametric (blue circles), mean (light blue diamonds) and local (vermillion
+  squares) fits; dashed, the theoretical bias exp(E log) of a log-scale fit;
+  dotted, no bias. (B) DE calls at FDR 0.1 in random 3 vs. 3 splits of Bottomly
+  mice within one strain, with design ~g (filled; 20 splits) and ~batch+g (open;
+  the 19 splits where it is estimable); points are splits, bars are means
+  (symmetric log scale). (C) Proportion of 8000 simulated null genes (3 vs. 3)
+  with p < 0.01, with 95% Wilson intervals; dotted line, nominal 0.01.
+alt: >
+  Three panels. The local trend sits at 0.75 of the true dispersion with 4
+  residual df, rising to 0.93 with 18, matching theory, while the parametric
+  and mean fits are unbiased. In real null splits without batch in the design
+  the local fit makes the most calls and edgeR almost none; with batch in the
+  design all three methods make calls in about half the splits, edgeR included.
+  In simulation 1.6% (parametric) and 2.7% (local) of null p-values fall below
+  0.01.
+source: small_sample.py
+data: "../results/fig_trend_bias.csv, a9_null_batch.csv and fig_null_calibration.csv from ../scripts/a7_sims.R and a9_null_batch.R"

@@ -1,0 +1,17 @@
+label: fig:edger_design
+kind: data
+caption: >
+  Because edgeR 5's estimateDisp() does not store the design, glmQLFit(y)
+  silently drops the batch term and loses 764 of 1638 DE genes. Per-gene
+  -log10 p-values for the strain effect in the Bottomly data with the design
+  ~experiment + strain passed explicitly (x) and taken from the DGEList after
+  estimateDisp(y, design) (y), edgeR 5.1.0; genes DE (FDR < 0.05) only with
+  the design in orange, DE either way in purple triangles, not DE in gray;
+  dashed line, y = x.
+alt: >
+  Scatter plot of p-values with and without the design. Most genes fall below
+  the diagonal: dropping the batch term weakens the evidence, and 764 genes
+  that are DE with the full design are no longer DE; no gene becomes DE only
+  without it.
+source: edger_design.py
+data: "../results/fig_edger_design.csv from ../scripts/e1_dev.R"

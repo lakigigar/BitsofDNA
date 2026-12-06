@@ -1,0 +1,26 @@
+label: fig:audit_workflow
+kind: schematic
+caption: >
+  Each candidate bug was found by reading the source and then assessed four
+  ways. The development versions of DESeq2 (1.55.3) and edgeR (5.1.3) were read
+  for implementation errors and inconsistent statistical choices; each issue was
+  quantified on public data (Bottomly et al., airway) and in simulations,
+  checked against the package documentation, and searched for in the GitHub
+  issues and pull requests and on the Bioconductor support site.
+alt: >
+  Workflow in four stages: source code of DESeq2 and edgeR is read, giving 8
+  DESeq2 issues and 7 edgeR issues plus minor items; each is measured on real
+  and simulated data and checked against the documentation, GitHub and the Bioconductor support site; the
+  output is a per-issue assessment of effect, likely impact, documentation and
+  reporting status.
+source: drawn as a vector schematic; rendered files only
+data_figures:
+  - lrt_typeI.pdf
+  - small_sample.pdf
+  - edger_design.pdf
+accuracy:
+  - Source files drawn as pages of indented code, one per package (DESeq2 blue, edgeR purple), versions as audited (DESeq2 1.55.3 commit b91462f; edgeR 5.1.3 commit 14715d8).
+  - Issue counts as in the report (DESeq2 sections 3.1 to 3.8 plus a minor list; edgeR sections 4.0 to 4.6 plus a minor list).
+  - Real data drawn as a gray laboratory mouse for the Bottomly et al. mouse striatum data (21 mice); airway (human cell lines) named in the label only.
+  - Simulations drawn as a count-matrix heatmap thumbnail, schematic only.
+  - Documentation drawn as a text page (vignette and manual pages); GitHub and Bioconductor support-site reports drawn as an issue thread with a report and a reply in order.

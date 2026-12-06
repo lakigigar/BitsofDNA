@@ -1,0 +1,18 @@
+label: fig:lrt_typeI
+kind: data
+caption: >
+  The intercept-only shortcut makes DESeq2's likelihood ratio test against
+  reduced=~1 anti-conservative as size factors spread, while the exact
+  reduced-model fit stays at or below nominal. Realized type I error at
+  (A) 0.05 and (B) 0.01 in 200 simulated null cells following the vignette's
+  single-cell recommendations, by the standard deviation of the log size
+  factors; DESeq2 as implemented (orange, circles, solid) and with the exact
+  maximum-likelihood reduced fit (black, squares, dashed); 2830 to 2868 genes
+  per setting, bars are 95% Wilson intervals; dotted line, nominal level.
+alt: >
+  Two line plots of type I error against size-factor spread. With the exact
+  reduced fit the error stays at or below the nominal level; as implemented it
+  rises with spread, reaching 0.061 at a nominal 0.05 when the log size factors
+  have standard deviation 1.
+source: lrt_typeI.py
+data: "../results/fig_lrt_typeI.csv from ../scripts/a1_lrt_intercept.R"

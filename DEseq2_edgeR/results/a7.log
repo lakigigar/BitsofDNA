@@ -1,0 +1,43 @@
+Warning messages:
+1: package ‘DESeq2’ was built under R version 4.5.1 
+2: package ‘BiocGenerics’ was built under R version 4.5.1 
+3: package ‘GenomeInfoDb’ was built under R version 4.5.1 
+4: package ‘edgeR’ was built under R version 4.5.1 
+5: package ‘limma’ was built under R version 4.5.1 
+converting counts to integer mode
+converting counts to integer mode
+converting counts to integer mode
+converting counts to integer mode
+converting counts to integer mode
+converting counts to integer mode
+converting counts to integer mode
+converting counts to integer mode
+converting counts to integer mode
+converting counts to integer mode
+converting counts to integer mode
+converting counts to integer mode
+converting counts to integer mode
+converting counts to integer mode
+converting counts to integer mode
+converting counts to integer mode
+  df trigamma   MAD2 ratio
+1  4   0.6449 0.5702 0.884
+2  5   0.4904 0.4441 0.906
+3  6   0.3949 0.3635 0.920
+4  8   0.2838 0.2670 0.941
+5 10   0.2213 0.2111 0.954
+6 20   0.1052 0.1025 0.975
+7 50   0.0408 0.0404 0.989
+  df parametric parametric_fellback  local   mean expected_local
+1  4     0.0986                   0 0.0755 0.0994         0.0763
+2  6     0.0984                   0 0.0822 0.0988         0.0839
+3 10     0.0989                   0 0.0888 0.0994         0.0902
+4 18     0.0990                   0 0.0933 0.0992         0.0945
+                    method final_disp      p01    p001
+1        DESeq2 parametric     0.0950 0.016375 0.00250
+2             DESeq2 local     0.0782 0.026500 0.00525
+3 DESeq2 parametric + useT     0.0950 0.000000 0.00000
+4      DESeq2 local + useT     0.0782 0.000125 0.00000
+5                 edgeR QL         NA 0.010875 0.00112
+null device 
+          1 

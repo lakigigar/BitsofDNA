@@ -1,0 +1,916 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{booktabs,amsmath,amssymb,graphicx,xcolor,enumitem}
+\usepackage{lmodern}
+\usepackage{adjustbox}
+\usepackage{tabularx}
+\usepackage[backend=biber,style=numeric,sorting=none,maxbibnames=3,giveninits=true,url=false,isbn=false]{biblatex}
+\addbibresource{refs.bib}
+\usepackage{hyperref}
+\sloppy
+\hypersetup{colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black,citecolor=blue!50!black,pdftitle={Bugs and not bugs in DESeq2 and edgeR}}
+\definecolor{codecolor}{HTML}{B3001B}
+\newcommand{\code}[1]{\textcolor{codecolor}{\texttt{#1}}}
+\newcommand{\file}[1]{\textcolor{codecolor}{\texttt{\small #1}}}
+\setlength{\bibitemsep}{0.6\baselineskip}
+\newenvironment{docbox}{\par\medskip\noindent\begin{minipage}{\linewidth}\setlength{\parskip}{3pt}\small\textbf{Would following the documentation have avoided it?}\par}{\end{minipage}\par\smallskip}
+
+\title{Bugs and not bugs in DESeq2 and edgeR}
+\author{}
+\date{6 December 2026}
+
+\begin{document}
+\maketitle
+%BEGIN-AI-NOTE (stripped for the blog, which has its own)
+\begin{center}\itshape
+An AI source-code review of the current development versions of DESeq2 and edgeR.
+The report was intentionally written in its entirety by AI to illustrate some of the capabilities for critically evaluating code and statistical methods used in biology.
+It is the first of three such examples that I will be posting.
+The only role I played in generating this report was prompting Claude and reading the report carefully prior to posting.
+\end{center}
+%END-AI-NOTE
+
+\begin{abstract}
+\noindent
+DESeq2 and edgeR fit negative binomial models to RNA sequencing (RNA-seq) counts to test for differential expression (DE).
+Coding errors or inconsistent statistical choices can change results without warning.
+We read the source of the main analysis paths of the development versions (DESeq2 1.55.3, edgeR 5.1.3) and, for each issue, measured its effect on public data and simulations, checked the documentation and searched GitHub and the Bioconductor support site.
+\textbf{In DESeq2, two choices produced more small $p$-values than expected under the null in a 3 vs.\ 3 simulation}: 1.6\% of null genes had unadjusted $p<0.01$ with the default Normal-reference Wald test and 2.7\% with the local dispersion fit.
+\textbf{In the same simulation edgeR's quasi-likelihood F-test gave 1.1\%, close to nominal.}
+In null splits of real mice the local fit made at least as many calls as the default fit in every split, but which package made fewer depended on whether sequencing batch was in the design.
+\textbf{A coding error in DESeq2's likelihood ratio test} changed few calls on bulk data but raised its type~I error from 0.044 to 0.061 at a nominal 0.05 when size factors varied as in single-cell data.
+The edgeR problems we found are in the software: the development source does not build, and since edgeR~5.0 \code{estimateDisp()} no longer stores the design, so a later fit without a design dropped a batch term and found 874 instead of 1638 DE genes.
+Apart from a DESeq2 shrinkage bug, the edgeR build failure and one minor DESeq2 issue, none of these had been raised on GitHub or the Bioconductor support site.
+We also compare deliberate choices on which the two packages differ: edgeR's quasi-likelihood F-test, which accounts for uncertainty in the dispersion, its filtering fixed before testing and its optional handling of outliers within the model are better grounded than DESeq2's counterparts, while DESeq2's model-based shrinkage gives better fold-change estimates; to decide which genes changed by a large amount, both packages offer a proper test against a fold-change threshold.
+Users of DESeq2 with few replicates should be aware that its default test can be anti-conservative, and edgeR~5 users should pass the design to every function.
+\end{abstract}
+
+\tableofcontents
+
+%======================================================================
+\section{Introduction}\label{sec:intro}
+
+DESeq2~\cite{love2014} and edgeR~\cite{robinson2010,chen2025} test for differential expression (DE) in RNA sequencing (RNA-seq) data by fitting negative binomial (NB) generalized linear models (GLMs) to read counts, with dispersions shrunk toward a trend shared across genes.
+Both are distributed through Bioconductor, and users run them with default settings or follow their vignettes.
+
+What a user gets depends on implementation details that neither the methods papers nor the manual pages describe: how a reduced model is fit, how fitted means are clamped, which reference distribution a test statistic is compared with, and how a trend is fit.
+Where the two packages make opposite choices, the choices can differ in calibration, and an error in either is invisible from the output.
+
+The two packages often disagree, and benchmarks have repeatedly asked whether their tests control false discoveries.
+In the benchmark accompanying sleuth~\cite{pimentel2017}, DESeq2 and edgeR, like most of the methods compared, reported FDRs well below the true FDR in simulations modelled on real data, DESeq2 furthest from nominal among the widely used count-based methods (Figure~\ref{fig:sleuth_biorxiv_fig2}, from the 2016 preprint~\cite{pimentel2016}); in a null comparison of two random groups of GEUVADIS samples, every method other than sleuth and limma-voom made many false calls.
+Resampling real data and matched NB simulations, Rocke et al.\ found large excesses of false positives for edgeR, DESeq and DESeq2 but not for limma-voom~\cite{rocke2015}, and Assefa et al.\ found that NB-based methods, edgeR and DESeq2 among them, tended to lose FDR control with few replicates~\cite{assefa2018}.
+Other benchmarks were more favourable: in a 48-replicate yeast experiment both packages controlled the FDR and were the recommended tools for fewer than 12 replicates~\cite{schurch2016}, and DESeq2 performed well overall across extensive NB simulations~\cite{baik2020}.
+With large human population samples, Li et al.\ found that DESeq2 and edgeR's quasi-likelihood test shared only 36 of the 427 genes either called in one immunotherapy data set, and that in permuted data both exceeded their target FDR, sometimes above 20\% at a target of 5\%~\cite{li2022}; poor fit of the NB model is one explanation~\cite{hawinkel2020,gauthier2020}.
+Those results were disputed: winsorizing outliers removed much of the excess~\cite{yang2024}, a correspondence argued that the semi-synthetic simulations neglected normalization~\cite{hejblum2024}, and the original authors replied that the Wilcoxon rank-sum test remained the most robust choice~\cite{ge2024}; a 2026 correction to their goodness-of-fit analysis left the main conclusions unchanged~\cite{li2026}.
+These studies treat each package as a black box. A miscalibrated result can come from the statistical model, from a default setting or from a coding error, and a benchmark cannot tell these apart.
+
+
+\begin{figure}[p]\centering
+\includegraphics[width=0.78\linewidth, alt={Two plots of sensitivity against true false discovery rate at the gene level for sleuth, limma-voom, DESeq2, DESeq, edgeR, EBSeq, Cuffdiff 2 and fold-change ranking on simulated data: (a) the full range, (b) true FDR below 0.25. Markers show where each method reported an FDR of 0.01, 0.05 and 0.10. DESeq2's markers lie at a true FDR of about 0.14, 0.20 and 0.24 and edgeR's at about 0.12, 0.18 and 0.21; only sleuth's lie at or below the nominal values.}]{figures/sleuth_biorxiv_fig2.jpg}
+\caption{DESeq2 and edgeR both report FDRs well below the true FDR in the sleuth benchmark, and DESeq2 is further from nominal than edgeR, making more false discoveries at each reported FDR. Figure~2 of the sleuth preprint by Pimentel, Bray, Puente, Melsted and Pachter (bioRxiv, 10 June 2016)~\cite{pimentel2016}, reproduced unchanged under a CC~BY~4.0 licence (\url{https://creativecommons.org/licenses/by/4.0/}); the published version is Figure~2a of~\cite{pimentel2017}. Sensitivity against true FDR at the gene level for each program on data simulated from real data with three replicates per condition, over (a) the whole range and (b) true FDR below 0.25 (the grey box in a). The circle, triangle and square on each curve mark where the program reported an FDR of 0.01, 0.05 and 0.10; the same symbols on the $x$-axis mark where they should lie. Read from the plot, DESeq2's marks fall at a true FDR of about 0.14, 0.20 and 0.24 (the last just above the range of b; see a) and edgeR's at about 0.12, 0.18 and 0.21, against about 0.07, 0.10 and 0.12 for DESeq and 0.02, 0.08 and 0.13 for limma-voom; only sleuth is at or below nominal. Curves are averaged over 20 simulations.}\label{fig:sleuth_biorxiv_fig2}
+\end{figure}
+
+We therefore reviewed the source of the main analysis paths in the current development versions of both packages for implementation errors and internally inconsistent statistical choices.
+For each issue we give its location in the source, its effect on public data sets and on simulations, an assessment of how likely it is to affect real studies, whether it has been raised on GitHub or the Bioconductor support site, and whether a user who followed the package documentation would have been protected (Figure~\ref{fig:audit_workflow}).
+In DESeq2 we found two choices that produced more small $p$-values than expected in a 3 vs.\ 3 null simulation, and several coding errors (Section~\ref{sec:deseq2}); \textbf{in the same simulation edgeR's quasi-likelihood F-test was close to nominal}, but its development source does not build and edgeR~5 dropped a documented behaviour that silently changes the fitted model (Section~\ref{sec:edger}).
+The review was targeted, not exhaustive: it covers the source files listed in Section~\ref{sec:methods} and the default analysis paths through them, and code outside them, including non-default options, was not examined systematically.
+
+%======================================================================
+\section{Methods}\label{sec:methods}
+
+\begin{figure}[t]\centering
+\includegraphics[width=\linewidth, alt={Workflow in four stages: source code of DESeq2 and edgeR is read, giving 8 DESeq2 issues and 7 edgeR issues plus minor items; each is measured on real and simulated data and checked against the documentation, GitHub and the Bioconductor support site; the output is a per-issue assessment of effect, likely impact, documentation and reporting status.}]{figures/audit_workflow.pdf}
+\caption{Each candidate bug was found by reading the source and then assessed four ways. The development versions of DESeq2 (1.55.3) and edgeR (5.1.3) were read for implementation errors and inconsistent statistical choices; each issue was quantified on public data (Bottomly et al.\, airway) and in simulations, checked against the package documentation, and searched for in the GitHub issues and pull requests and on the Bioconductor support site.}\label{fig:audit_workflow}
+\end{figure}
+
+\paragraph{DESeq2.}
+We reviewed DESeq2 1.55.3 (GitHub \code{thelovelab/DESeq2}, commit \code{b91462f}, 2 December 2026).
+The source was read in full for \file{R/core.R}, \file{R/fitNbinomGLMs.R}, \file{R/results.R}, \file{R/lfcShrink.R}, \file{R/methods.R} and \file{src/DESeq2.cpp}.
+Analyses were run with DESeq2 1.48.2 and edgeR 4.6.3 in R~4.5.0. We then built DESeq2 1.55.3 from the clone and reran the likelihood ratio test (LRT) analyses of Sections~\ref{sec:lrt} and \ref{sec:minmu} on it, with identical results (1292 DE genes; 109 negative LRT statistics).
+We also verified that every function involved in a tested finding (\code{fitNbinomGLMs}, \code{refitWithoutOutliers}, \code{getBaseMeansAndVariances}, \code{estimateDispersionsFit}, \code{parametricDispersionFit}, \code{localDispersionFit}, \code{estimateDispersionsMAP}) is identical in 1.48.2 and in the clone. The commits between 1.55.0 and 1.55.3 add warnings and an \code{lfcShrink} fix, and touch none of the code discussed here.
+Where a fix is evaluated, it is applied by replacing the single offending function in the DESeq2 namespace; everything else is unchanged.
+
+\paragraph{edgeR.}
+We reviewed edgeR 5.1.3 (Bioconductor git, commit \code{14715d8}, 3 December 2026).
+The source of the main analysis path was read: \file{estimateDisp.R}, \file{glmQLFTest.R}, \file{glmfit.R}, \file{exactTest*.R}, \file{decidetestsDGE.R}, \file{filterByExpr.R}, \file{calcNormFactors.R}, \file{aveLogCPM.R}, \file{adjustedProfileLik.R}, \file{dispCoxReid.R}, and the C files \file{coxreid.c}, \file{compute\_apl.c} and \file{compute\_nbdev.c}.
+Because edgeR~5.1.3 cannot be built (Section~\ref{sec:e-build}), analyses use edgeR~5.1.0 (commit \code{b2ec64f}), the last development version that compiles, built from source with the gfortran~14.2 distributed by the Comprehensive R Archive Network (CRAN).
+Between 5.1.0 and 5.1.3 the R code differs only in \file{decidetestsDGE.R} and \file{predFC.R}. For Section~\ref{sec:e-lfc} the 5.1.3 \code{decideTests} was loaded from the clone.
+The C changes in 5.1.1 alter the quasi-likelihood (QL) adjusted deviances, so 5.1.3 p-values would differ slightly from ours, but none of the findings depends on them.
+Comparisons with the previous release use edgeR~4.6.3.
+
+\paragraph{Data and simulations.}
+The data are the Bottomly et al.\ count table from ReCount \cite{bottomly2011,frazee2011} (10 C57BL/6J vs.\ 11 DBA/2J mice, three sequencing batches) and the \code{airway} package \cite{himes2014} (4 vs.\ 4 dexamethasone).
+The simulations are described with each analysis; their sizes are 200 null cells (Section~\ref{sec:lrt}), 8000 null genes in a 3 vs.\ 3 design (Section~\ref{sec:local}), a 7 vs.\ 7 design with outliers in 3\% of genes (Section~\ref{sec:useT}), and a sparse null design of 3 groups $\times$ 30 (Section~\ref{sec:minmu}).
+The code, saved results and figure scripts are at \url{https://github.com/lakigigar/BitsofDNA/tree/master/DEseq2_edgeR}, in \file{scripts/}, \file{results/} and \file{figures/}.
+\file{fetch\_data.sh} downloads the Bottomly count and phenotype tables from ReCount (\url{http://bowtie-bio.sourceforge.net/recount/}) and checks their MD5 sums against the files we used; \code{airway} and \code{apeglm} are installed from Bioconductor.
+Scripts that need the development versions (\file{a8}, \file{e\_dev}, \file{e1\_dev}) read them from a separate library named by the environment variable \code{R\_LIBS\_DEV}; every script writes the R and package versions it ran with to \file{results/<script>\_versions.txt}.
+
+\paragraph{Statistics.}
+DE calls use Benjamini--Hochberg adjusted p-values at the false discovery rate (FDR) stated with each result.
+Type~I error rates are proportions of null genes with $p$ below the nominal level; intervals on them are 95\% Wilson intervals over genes.
+
+\paragraph{Search of GitHub and the Bioconductor support site.}
+For DESeq2, we downloaded all 109 issues (280 comments) and 31 pull requests (PRs; 67 comments) of \code{thelovelab/DESeq2} on 6 December 2026, searched them by keyword for each issue, and read every matching thread.
+Since autumn 2026 the repository has restricted new issues to collaborators and directs users to the Bioconductor support site (issue \#1). Absence from GitHub therefore does not mean that no user has noticed a problem.
+
+edgeR's source code is maintained in Bioconductor git, not on GitHub. The GitHub repository \code{SmythLab/edgeR} hosts only documentation links (its \file{README.md} directs users to Bioconductor and the support forum).
+On 6 December 2026 it had no pull requests and one issue (2 December 2026, no comments): a Bioconductor core developer reported that the 5.1.1 commit breaks installation on the Bioconductor build system. That is the build failure in Section~\ref{sec:e-build}. None of the other edgeR issues below has been raised on GitHub.
+
+Most user reports for both packages go to the Bioconductor support site (\url{https://support.bioconductor.org}). On 6 December 2026 we ran 45 keyword searches of the site, two or three per issue (for example ``DESeq2 fitType local parametric false positives'' and ``edgeR estimateDisp design not stored''), screened the titles of all results, and read the 17 threads that could concern an audited issue. Threads are cited by post number.
+
+%======================================================================
+\section{DESeq2}\label{sec:deseq2}
+
+Table~\ref{tab:deseq2-summary} lists the DESeq2 issues; the two with the largest effect on error control are the local dispersion trend (Section~\ref{sec:local}) and the Normal reference distribution of the Wald test (Section~\ref{sec:wald}).
+
+\begin{table}[ht]\centering\small
+\caption{Summary of DESeq2 findings.}\label{tab:deseq2-summary}
+\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\linewidth}{@{}r>{\raggedright\arraybackslash}p{3.6cm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{2.6cm}>{\raggedright\arraybackslash}p{2.3cm}@{}}
+\toprule
+& Issue & Effect in our analyses & Docs protect user? & Raised publicly? \\
+\midrule
+3.1 & LRT reduced model \code{\textasciitilde 1} is not the maximum-likelihood estimate (MLE) & LRT always inflated; type~I at 5\% rises from 0.044 to 0.061 (single-cell scenario) & No; docs recommend this LRT & No \\
+3.2 & \code{useT=TRUE} ignored for genes refit after outlier replacement & refit genes get Normal $p$-values (up to $4\times$ too small) & Only via the single-cell recipe & No \\
+3.3 & \code{lfcShrink} (apeglm, normal) fits refit genes to the original counts but keeps dispersions and $p$-values from the replaced counts & shrunken LFC reversed for 15 of 24 significant refit genes (issue example), 4 of 7 (simulation); none significant in Bottomly & No until 1.55.1 (devel) / 1.54.1 (release); now warned & Yes (\#136; opt-in fix and warnings in devel and release 1.54.1) \\
+3.4 & log-likelihoods inconsistent with \code{minmu} clamping & negative LRT statistics (109 genes in Bottomly; 33\% of sparse genes) & Only via the single-cell recipe & Partly (\code{minmu} impact, PR \#24) \\
+3.5 & weighted \code{baseMean} divides by $n$, not $\sum w$ & rescaling weights by 0.5 changes 78 DE calls & No & No \\
+3.6 & prior variance = MAD$^2$ minus exact sampling variance & 1--27 DE calls change & No; docs describe a different estimator & No \\
+3.7 & \code{fitType="local"} trend biased low & null $p<0.01$: 2.7\% vs.\ 1.6\% (simulated 3 vs.\ 3); 822 vs.\ 427 calls in a real 3 vs.\ 3 & Partly (default is parametric) & Symptom only (support site) \\
+3.8 & Wald test uses a Normal reference by default & type~I $1.6\times$ nominal at 1\% (3 vs.\ 3) & Partly (\code{useT} exists but over-corrects) & $t$ reference requested (support site) \\
+3.9 & minor issues & not quantified / small & No & One (\#131, declined) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+%----------------------------------------------------------------------
+\subsection{The LRT against \code{reduced=\textasciitilde 1} does not use the maximum-likelihood reduced fit}\label{sec:lrt}
+
+\paragraph{The bug.}
+When the model is intercept-only and there is no prior, as in the reduced model of every \code{reduced=\textasciitilde 1} LRT, DESeq2 skips the GLM fit (\file{R/fitNbinomGLMs.R:104}) and sets
+\[
+\hat\beta_0 \mathrel{=} \log_2\Big(\tfrac{1}{n}\textstyle\sum_j y_j/s_j\Big),
+\]
+the mean of normalized counts.
+With unequal size factors this is not the maximum-likelihood estimate (MLE).
+For example, the Poisson MLE is $\log_2\big(\sum_j y_j / \sum_j s_j\big)$, and the NB MLE solves $\sum_j (y_j-s_j\mu)/(1+\alpha s_j\mu)=0$.
+The reduced log-likelihood is therefore always below its maximum, and the LRT statistic $2(\ell_{\text{full}}-\ell_{\text{red}})$ is always \emph{too large}.
+With observation weights the shortcut uses a weighted mean of normalized counts, which is also not the MLE.
+
+\paragraph{Analysis.}
+The excess grows with the spread of the size factors: it is small on bulk data and turns a conservative test anti-conservative in a single-cell setting (Table~\ref{tab:lrt}, Figure~\ref{fig:lrt_typeI}).
+For each gene we computed the exact intercept-only MLE by one-dimensional optimization, using the same counts, offsets and dispersions that DESeq2 used, and recomputed the LRT (\file{a1\_lrt\_intercept.R}).
+Table~\ref{tab:lrt} gives the excess in the LRT statistic, $2(\ell_{\text{red}}^{\text{MLE}}-\ell_{\text{red}}^{\text{DESeq2}})\ge 0$, and the effect on calls.
+
+\begin{table}[ht]\centering\small
+\caption{Excess in the LRT statistic caused by the intercept-only shortcut, and its effect on calls (Benjamini--Hochberg, $\alpha=0.05$).}\label{tab:lrt}
+\begin{adjustbox}{max width=\linewidth}
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+Data & size factors & median & 99\% & max & DE (DESeq2) & DE (exact) & DE, no filtering \\
+\midrule
+Bottomly, \code{\textasciitilde strain} & 0.58--1.62 & 0.0041 & 0.149 & 0.45 & 1292 & 1310 & 1203 vs.\ 1199 \\
+airway, \code{\textasciitilde dex} & 0.67--1.40 & 0.0007 & 0.014 & 0.06 & 2695 & 2695 & 2264 vs.\ 2264 \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+
+In bulk data with modest size-factor variation the excess is small: four extra calls in Bottomly without independent filtering.
+With independent filtering the call sets differ by 20 genes, because the slightly altered $p$-values move the automatically chosen filter threshold (0.36 vs.\ 0.48).
+The documented single-cell workflow (see the documentation note below) combines this LRT with scran size factors, which typically vary over an order of magnitude.
+We simulated 200 null cells following every single-cell recommendation in the vignette (\code{test="LRT"}, \code{reduced=\textasciitilde 1}, \code{useT=TRUE}, \code{minmu=1e-6}, \code{minReplicatesForReplace=Inf}), with log size factors of standard deviation $\sigma$ (Table~\ref{tab:lrt-sc}).
+
+\begin{table}[ht]\centering\small
+\caption{Type~I error of the LRT against \code{reduced=\textasciitilde 1} in 200 simulated null cells (2830 to 2868 genes per setting), as implemented in DESeq2 and with the exact reduced fit.}\label{tab:lrt-sc}
+\begin{adjustbox}{max width=\linewidth}
+\begin{tabular}{@{}cccccc@{}}
+\toprule
+$\sigma$ (log size factors) & median / max excess & $P(p<0.01)$ DESeq2 & exact & $P(p<0.05)$ DESeq2 & exact \\
+\midrule
+0.3 & 0.012 / 0.53 & 0.0120 & 0.0120 & 0.0495 & 0.0491\\
+0.7 & 0.081 / 3.90 & 0.0113 & 0.0088 & 0.0557 & 0.0483\\
+1.0 & 0.145 / 6.43 & 0.0119 & 0.0084 & 0.0607 & 0.0443\\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+
+\begin{figure}[ht]\centering
+\includegraphics[width=\linewidth, alt={Two line plots of type I error against size-factor spread. With the exact reduced fit the error stays at or below the nominal level; as implemented it rises with spread, reaching 0.061 at a nominal 0.05 when the log size factors have standard deviation 1.}]{figures/lrt_typeI.pdf}
+\caption{The intercept-only shortcut makes DESeq2's likelihood ratio test against \code{reduced=\textasciitilde 1} anti-conservative as size factors spread, while the exact reduced-model fit stays at or below nominal. Realized type~I error at (A) 0.05 and (B) 0.01 in 200 simulated null cells following the vignette's single-cell recommendations, by the standard deviation of the log size factors; DESeq2 as implemented (orange, circles, solid) and with the exact maximum-likelihood reduced fit (black, squares, dashed); 2830 to 2868 genes per setting, bars are 95\% Wilson intervals; dotted line, nominal level.}\label{fig:lrt_typeI}
+\end{figure}
+
+At $\sigma=1$ the realized type~I error at 5\% rises from 0.044 (95\% interval 0.037--0.052; 127 of 2868 genes) to 0.061 (0.053--0.070; 174 of 2868), so the bug alone turns a conservative test into an anti-conservative one.
+
+\paragraph{Likely impact on real studies.}
+Every DESeq2 likelihood ratio test whose reduced model is \code{\textasciitilde 1} is affected. That includes the vignette's LRT example and every single-cell analysis that follows the vignette. The bias always points toward significance.
+In bulk experiments with size factors within about a factor of two, only borderline genes are affected and few calls change.
+In single-cell or other sparse data with widely varying size factors, the bias is large enough to make a nominally conservative test anti-conservative, so such studies are likely to have extra borderline calls.
+
+\paragraph{Raised on GitHub or Bioconductor support?}
+No. \code{reduced=\textasciitilde 1} appears in reproducible examples in six GitHub threads (\#29, \#48, \#66, \#97, \#116, PR \#64), none of which concerns how the reduced model is fit. On the support site, users have asked how the LRT statistic is computed (post 103722, answered ``2 * (loglike\_full - loglike\_reduced)'') and what the intercept-only model means (post 79209), but no thread concerns the reduced fit itself.
+
+\begin{docbox}
+No: the documentation recommends the configuration that triggers this bug. The vignette's example of a likelihood ratio test is \code{DESeq(dds, test="LRT", reduced=\textasciitilde 1)} (\file{vignettes/DESeq2.Rmd:1674}). The examples in \code{?DESeq} and \code{?nbinomLRT} use \code{reduced= \textasciitilde 1}. The vignette's ``Recommendations for single-cell analysis'' tell users to use \code{test="LRT"} and to set size factors from \code{scran::computeSumFactors}. That is the combination that maximizes the effect.
+\end{docbox}
+
+%----------------------------------------------------------------------
+\subsection{\code{useT=TRUE} is silently dropped for genes refit after outlier replacement}\label{sec:useT}
+
+\paragraph{The bug.}
+\code{DESeq()} passes \code{useT} and \code{minmu} to \code{nbinomWaldTest} for the main fit, but when outlier counts are replaced (any cell with $\ge 7$ replicates), \code{refitWithoutOutliers} calls \code{nbinomWaldTest(objectSub, \ldots)} without either argument (\file{R/core.R:2608}).
+The refit genes therefore get standard-Normal $p$-values and the default \code{minmu}, and they keep stale \code{tDegreesFreedom} values from the first fit.
+So within a single results table, two reference distributions are mixed.
+
+\paragraph{Analysis} (\file{a2\_useT\_refit.R}).
+Refit genes receive Normal $p$-values in every setting, but no Bottomly call changed (Table~\ref{tab:useT}).
+We ran \code{DESeq(useT=TRUE)} and compared each reported $p$-value with $2\,P(|t_{\text{df}}|>|z|)$.
+In every case the refit genes matched the Normal $p$-value exactly, and every other gene matched $t$.
+
+\begin{table}[ht]\centering\small
+\caption{Genes refit after outlier replacement under \code{DESeq(useT=TRUE)}: ratio of the correct $t$ $p$-value to the reported one, and the effect on calls.}\label{tab:useT}
+\begin{adjustbox}{max width=\linewidth}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+Data & df & genes refit & max $p_t/p_{\text{reported}}$ & refit sig.\ (reported / correct) & DE (reported / correct)\\
+\midrule
+Bottomly, 10 vs.\ 11 & 19 & 4 & 1.017 & 0 / 0 & 812 / 812 \\
+Bottomly, 7 vs.\ 7 subsample & 12 & 2 & 1.009 & 0 / 0 & 271 / 271 \\
+Simulation, 7 vs.\ 7, outliers in 3\% of genes & 12 & 148 & 1323 & 6 / 5 & 226 / 225 \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+
+In the Bottomly data the refit genes happened to be non-significant, so no call changed.
+The error is largest when a refit gene is strongly differentially expressed and the degrees of freedom are small. Replacement requires at least 7 replicates in a cell, so the smallest possible df is 12. At $|z|=3$ the reported $p=0.0027$ against a correct $p=0.011$, a fourfold understatement.
+
+\paragraph{Likely impact on real studies.}
+Three non-default conditions must hold together: \code{useT=TRUE}, at least 7 replicates in a cell, and outlier replacement actually triggering. Even then only the few replaced genes are affected, and conclusions change only if one of them is borderline. This is possible but uncommon.
+
+\paragraph{Raised on GitHub or Bioconductor support?}
+No. Support-site threads on outlier replacement (posts 126040, 91550, 9162053) concern continuous designs and an error message, not \code{useT}. A different \code{useT} bug (\code{altHypothesis="greaterAbs"} failing with \code{useT=TRUE}) was fixed in PR \#118 (October 2025).
+
+\begin{docbox}
+Only for single-cell users. \code{?DESeq} documents \code{useT} as ``passed to \code{nbinomWaldTest}'', and \code{?nbinomWaldTest} says later \code{results()} calls use the stored \code{tDegreesFreedom}. Nothing warns that outlier replacement (on by default) overrides it. The vignette's single-cell recipe sets \code{useT=TRUE} together with \code{minReplicatesForReplace=Inf}, which avoids the bug, but a bulk user who sets \code{useT=TRUE} to be conservative with 7 or more replicates is affected.
+\end{docbox}
+
+%----------------------------------------------------------------------
+\subsection{\code{lfcShrink} combines a fit to the original counts with dispersions and $p$-values from the outlier-replaced counts}\label{sec:shrink}
+
+\paragraph{The bug.}
+When \code{DESeq()} replaces outlier counts (any cell with $\ge 7$ replicates), \code{refitWithoutOutliers} re-estimates the dispersions, coefficients and $p$-values of the affected genes on the replaced counts, stores those counts in \code{assays(dds)[["replaceCounts"]]}, and restores the original counts to \code{counts(dds)}.
+\code{lfcShrink(type="apeglm")} then passes the \emph{original} counts to apeglm (\file{R/lfcShrink.R:413}, \code{Y <- counts(dds)}), and \code{type="normal"} refits with \code{betaPrior=TRUE} on the same original counts (\file{R/lfcShrink.R:353}). Both use the dispersions estimated from the replaced counts, and the table keeps the $p$-values and adjusted $p$-values from the replaced fit. \code{type="ashr"}, which works from the refit's MLE and standard error, is not affected.
+For a refit gene, the shrunken log fold change is therefore fitted to counts that contain the outlier, with a dispersion estimated as if the outlier were absent, and is printed next to a $p$-value that describes a third object, the fit to the replaced counts.
+Shrinkage pulls an estimate toward zero, so in a consistent fit it can neither enlarge the fold change nor reverse its sign; here it does both.
+
+\paragraph{Is it a bug or a choice?}
+Jaret Arnold reported the issue on GitHub (\#136, 1 October 2026). The maintainer kept the original behaviour, which was documented in the code, and added a note to \code{?lfcShrink} (commit \code{66bb31a}) that apeglm and normal shrinkage fit the original counts. We count it as a bug, for four reasons.
+First, no estimand justifies the combination: shrinking the original counts would require their own dispersion, and shrinking the replaced counts would require the replaced counts. The note documents which counts are used but not that the dispersions and $p$-values come from the other fit.
+Second, it contradicts the rest of DESeq2: \code{?DESeq} describes \code{replaceCounts} as the ``replacement counts used for fitting'', and \code{results(contrast=)} switches to them (\file{R/results.R:811}), so two DESeq2 functions treat the same gene differently.
+Third, after a follow-up report by Ben Kamholtz describing sign reversals in published studies, the maintainer added an option \code{lfcShrink(useReplaced=FALSE)}, whose \code{TRUE} setting fits the replaced counts, and a message when counts were replaced (development version 1.55.1, 28 November 2026), then a warning (1.55.3, 2 December), not suppressed by \code{quiet=TRUE}, when a significant refit gene's shrunken fold change has the opposite sign to its MLE. The new vignette text states that such a flip ``indicates that the retained $p$ value \ldots\ may be misleading for that row''. A warning that cannot be silenced is not the treatment given to correct output.
+Fourth, the default output is unchanged: the inconsistent fit is still what users get unless they opt in. The current release, 1.54.1, offers the opt-in remedy (\code{useReplaced=TRUE}) and warns on significant sign reversals; earlier releases have neither.
+So the bug is mitigated, in both the development version and the current release, not fixed. It has the same origin as Section~\ref{sec:useT}: state computed for refit genes is not carried consistently into later steps.
+
+\paragraph{Analysis} (\file{a8\_lfcshrink\_replaced.R}).
+Reproduced on DESeq2 1.55.3 with apeglm 1.30.0: with the default, about half the refit genes in the two simulations reverse sign, including significant ones, and almost all get a shrunken fold change larger than the MLE; with \code{useReplaced=TRUE} none do (Table~\ref{tab:shrink}).
+We ran the example from issue \#136 (8 vs.\ 8, 60 planted outlier counts of 5000), the 7 vs.\ 7 simulation of Section~\ref{sec:useT}, and the Bottomly data (10 vs.\ 11, \code{\textasciitilde strain}), and compared \code{lfcShrink(type="apeglm")} with the MLE for every refit gene; significance is \code{padj} $<0.1$, the \code{results()} default.
+
+\begin{table}[ht]\centering\small
+\caption{\code{lfcShrink(type="apeglm")} on refit genes, DESeq2 1.55.3: sign reversals relative to the MLE and shrunken fold changes larger than the MLE, with the default \code{useReplaced=FALSE} and with \code{useReplaced=TRUE}.}\label{tab:shrink}
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}X>{\centering\arraybackslash}p{1.2cm}>{\centering\arraybackslash}p{1.5cm}>{\centering\arraybackslash}p{2.2cm}>{\centering\arraybackslash}p{1.6cm}>{\centering\arraybackslash}p{2.0cm}>{\centering\arraybackslash}p{2.1cm}@{}}
+\toprule
+Data & refit genes & refit, significant & sign reversed (all / significant) & $|$shrunk$|$ $>$ $|$MLE$|$ & max $|\log_2\mathrm{FC}|$, shrunk / MLE & with \code{useReplaced} \code{=TRUE}\\
+\midrule
+Issue \#136 example, 8 vs.\ 8 & 66 & 24 & 36 / 15 & 61 & 10.50 / 3.39 & none reversed or larger\\
+Simulation, 7 vs.\ 7, outliers in 3\% of genes & 148 & 7 & 68 / 4 & 147 & 3.31 / 1.14 & none reversed or larger\\
+Bottomly, 10 vs.\ 11 & 4 & 0 & 2 / 0 & 1 & 0.84 / 0.76 & none reversed or larger\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\code{type="normal"} gave the same numbers of reversals (36/15, 68/4 and 2/0), with smaller maxima (6.57 and 2.48).
+In the issue example, 15 of the 24 significant refit genes are reported with the opposite direction to the test that made them significant.
+In the Bottomly data no refit gene was significant, so no significant call is affected, although two non-significant genes are shown with reversed fold changes; the 1.55.3 sign warning, which looks only at significant genes, was not raised.
+
+\paragraph{Likely impact on real studies.}
+The bug needs three things: at least 7 replicates in a cell (replacement is on by default), shrinkage with apeglm or normal (apeglm is the vignette's first example of \code{lfcShrink}), and outlier counts, which are common in large clinical cohorts.
+Every significant refit gene in such an analysis can be reported with an inflated or reversed fold change, which changes rankings, volcano plots and any downstream analysis that uses the shrunken values.
+Small experiments (fewer than 7 replicates per group) are not affected, because DESeq2 then flags outliers instead of replacing them.
+The follow-up report on GitHub claims 1301 to 1414 significant sign reversals across 16 TCGA cohorts and reversals in 11 of 12 published studies it re-analysed; we have not checked these figures.
+
+\paragraph{Raised on GitHub or Bioconductor support?}
+Yes, on GitHub: issue \#136 (Jaret Arnold, 1 October 2026), answered by documenting the behaviour, and a follow-up by Ben Kamholtz in the same issue (28 November 2026) that led to \code{useReplaced} and the warnings (1.55.1 and 1.55.3 in development; 1.54.1 in release).
+On the support site, two earlier threads describe the symptom without identifying the cause: an apeglm fold change of $+10.5$ for a gene whose MLE was $-5.5$ (post 9158535, 2024), and shrinkage results that changed with the outlier settings in a 53-sample study in which 18{,}774 genes were refit (post 9145823, 2022). From the posts alone we cannot confirm that this bug caused them.
+
+\begin{docbox}
+No, until 1.55.1 (development) and 1.54.1 (release). The vignette recommends \code{lfcShrink(type="apeglm")} (\file{vignettes/DESeq2.Rmd:80, 717}) and \code{?DESeq} says the replacement counts are used for fitting, so a user who followed the documentation got the inconsistent fit. Since then the manual page and the vignette describe the problem and print a message and a warning, but the default is still the inconsistent fit; \code{useReplaced=TRUE}, \code{DESeq(..., minReplicatesForReplace=Inf)} or \code{type="ashr"} avoid it; \code{svalue=TRUE} replaces the $p$-values with $s$-values from the same apeglm fit, which removes the mismatch with the $p$-value but not with the dispersion.
+\end{docbox}
+
+%----------------------------------------------------------------------
+\subsection{Reported log-likelihoods are inconsistent with the \code{minmu}-clamped fit}\label{sec:minmu}
+
+\paragraph{The bug.}
+The C++ iteratively reweighted least squares (IRLS) fit (\code{fitBeta}) clamps fitted means at \code{minmu} (default 0.5) inside the iteration, both in the working weights and in the working response $z=\log(\mu/s)+(y-\mu)/\mu$.
+It therefore does not converge to the maximizer of the likelihood that DESeq2 then reports. The reported log-likelihood is evaluated at the \emph{unclamped} mean (\file{R/fitNbinomGLMs.R:182}).
+Rows that fall back to \code{optim} instead evaluate the log-likelihood at the \emph{clamped} mean (\file{R/fitNbinomGLMs.R:389}).
+The LRT can thus subtract log-likelihoods computed under different definitions, and the full model can have a lower log-likelihood than the reduced model.
+
+\paragraph{Analysis} (\file{a3\_optim\_loglik.R}).
+Clamping gives negative LRT statistics, which are impossible for nested maximum-likelihood fits, to 109 Bottomly genes and to a third of sparse simulated genes (Table~\ref{tab:minmu}).
+We counted negative LRT statistics, and measured the effect of evaluating the \code{optim} rows with the same (unclamped) definition as the IRLS rows.
+
+\begin{table}[ht]\centering\small
+\caption{Negative LRT statistics and the effect of the \code{optim}-path log-likelihood definition.}\label{tab:minmu}
+\begin{adjustbox}{max width=\linewidth}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+Setting & \code{minmu} & genes & rows via \code{optim} & max $|\Delta\,$LRT$|$ & negative LRT & min LRT \\
+\midrule
+Bottomly, \code{\textasciitilde experiment+strain} vs.\ \code{\textasciitilde experiment} & 0.5 & 13932 & 2 & 2.21 & 109 & $-1.03$\\
+Sparse null simulation, 3 groups $\times$ 30 & 0.5 & 2721 & 0 & 0 & 901 & $-2.69$ \\
+same, \code{minmu=1e-6} & $10^{-6}$ & 2721 & 0 & 0 & 0 & 0.03 \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+
+The \code{optim}-path inconsistency affected only 2 Bottomly genes, changing their LRT by up to 2.2.
+The underlying clamping is more consequential: 109 Bottomly genes and a third of sparse low-count genes (901 of 2721) have \emph{negative} likelihood ratio statistics, so DESeq2 reports $p=1$ for them.
+This is conservative for those genes, but it means the test is not the likelihood ratio test it is documented to be, and power is lost for low-count genes.
+
+\paragraph{Likely impact on real studies.}
+Negative LRT statistics are expected in any LRT run with the default \code{minmu=0.5} that includes low-count genes, which covers most bulk LRT analyses.
+The effect is conservative: low-count genes lose power, but no false positives are created. The \code{optim}-path inconsistency affects only a handful of genes per analysis.
+
+\paragraph{Raised on GitHub or Bioconductor support?}
+Partly. In PR \#24 (2020) a contributor noted that ``the default value of \code{minmu = 0.5} has a large impact on the results for single cell data''. This led DESeq2 to set \code{minmu=1e-6} automatically for \code{fitType="glmGamPoi"}.
+Negative LRT statistics and the inconsistent log-likelihood definitions have not been raised on GitHub or on the support site, where the one \code{minmu} thread (post 111718) concerns an unrelated version difference. A separate bug in the same \code{optim} fallback, where starting values were on the wrong log scale, was reported in \#134 and fixed in September 2026.
+
+\begin{docbox}
+Partly. The vignette says the default \code{minmu} ``was benchmarked on bulk RNA-seq and is not appropriate for single cell data'' and recommends \code{minmu=1e-6} for single cells, which removes the negative statistics in our simulation. For bulk data the default (0.5) is recommended, and there the defect remains (109 genes in Bottomly). The documentation does not mention that the reported likelihoods and the fit disagree.
+\end{docbox}
+
+%----------------------------------------------------------------------
+\subsection{Weighted \code{baseMean} divides by $n$ instead of $\sum w$}\label{sec:basemean}
+
+\paragraph{The bug.}
+When an observation-weight assay is present, \code{getBaseMeansAndVariances} (\file{R/core.R:2203}) computes \code{rowMeans(w * normalizedCounts)}, that is $\sum_j w_j y_j / n$, instead of the weighted mean $\sum_j w_j y_j / \sum_j w_j$, and similarly a variance of $w\,y$.
+A down-weighted observation therefore acts like a count near zero, and the raw scale of the weights matters even though the GLM fit rescales weights to a maximum of 1 per gene.
+\code{baseMean} drives the dispersion trend (its covariate), the \code{fitType="local"} weights, independent filtering, and the \code{baseMean} column users see.
+
+\paragraph{Analysis} (\file{a4\_weighted\_basemean.R}).
+A pure rescaling of the weights, which should change nothing, changes 78 calls in the current code and none with the fix (Table~\ref{tab:basemean}).
+We used the Bottomly data with design \code{\textasciitilde experiment+strain}; multiplying all weights by 0.5 should change nothing, since the fit itself is invariant to this.
+
+\begin{table}[ht]\centering\small
+\caption{Effect of observation weights on \code{baseMean}, the dispersion trend and DE calls in the Bottomly data, current code vs.\ the fixed weighted mean. Calls are compared with the unweighted analysis; ratios are medians over genes.}\label{tab:basemean}
+\begin{adjustbox}{max width=\linewidth}
+\begin{tabular}{@{}llccccc@{}}
+\toprule
+Weights & version & baseMean ratio & dispFit ratio & filter threshold & DE & calls changed\\
+\midrule
+none & current & 1.000 & 1.000 & 0.632 & 1922 & 0 \\
+all $=0.5$ & current & \textbf{0.500} & \textbf{1.214} & 0.316 & \textbf{1844} & \textbf{78} \\
+all $=0.5$ & fixed & 1.000 & 1.000 & 0.632 & 1922 & 0 \\
+sample 1 $=0.1$ & current & 0.962 & 0.991 & 0.455 & 1804 & 233 \\
+sample 1 $=0.1$ & fixed & 1.005 & 0.992 & 0.475 & 1803 & 233 \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+
+Rescaling all weights by 0.5 changes the dispersion trend by 21\% and 78 calls. With the fix the results are identical to the unweighted analysis.
+When a single sample is down-weighted, most of the change is the intended effect of weighting, and the bug's contribution to the call set is small.
+Weights from ZINB-WaVE \cite{vandenberge2018} lie in $[0,1]$ and are often well below 1 for every observation of a sparse gene. Those genes get a \code{baseMean} far below their weighted mean, which moves them along the trend and below the filtering threshold.
+
+\paragraph{Likely impact on real studies.}
+Only analyses with observation weights are affected, which in practice means mostly ZINB-WaVE single-cell workflows of the kind the vignette points to.
+In those workflows the weights of sparse genes are often well below 1 in every cell. So \code{baseMean}, the dispersion-trend covariate and the independent-filtering statistic are all systematically understated, and the set of genes that survives filtering is likely to change. Unweighted bulk analyses are unaffected.
+
+\paragraph{Raised on GitHub or Bioconductor support?}
+No. On the support site, \code{baseMean} questions concern outlier replacement (post 94635), and a ZINB-WaVE thread (post 9162314, 2025) reports lfcSE differences between contrast forms, the bug later fixed on GitHub as \#130. Several other weight-handling bugs have been reported on GitHub: \#130 (weights misaligned in \code{results(contrast=)}, fixed in commit \code{abe5994}, affecting releases 1.16--1.49), PR \#59 (weights in the \code{optim} fallback) and \#7 (failed ZINB-WaVE weights).
+
+\begin{docbox}
+No. DESeq2's NEWS file states that ``baseMean uses weights when calculating the mean of normalized counts'', which describes a weighted mean, not what the code computes. \code{?results} describes \code{baseMean} as the mean of normalized counts. No documentation tells users to scale weights to a maximum of 1. The vignette points single-cell users to ZINB-WaVE weights, which are exactly the kind that trigger the bug.
+\end{docbox}
+
+%----------------------------------------------------------------------
+\subsection{Dispersion prior variance mixes a robust and an exact variance}\label{sec:priorvar}
+
+\paragraph{The bug.}
+The prior variance of the log-dispersions is computed as
+$\hat\sigma_d^2=\max\{\mathrm{MAD}^2(\log\hat\alpha_i^{\text{gw}}-\log\hat\alpha_i^{\text{tr}}) - \psi_1((m-p)/2),\;0.25\}$
+(\file{R/methods.R:180}, \file{R/core.R:1201}).
+The first term is a robust estimate of the total spread based on the median absolute deviation (MAD). The subtracted term $\psi_1$ (trigamma) is the exact variance of $\log\chi^2_{m-p}$.
+Because $\log\chi^2_k$ is skewed, its MAD$^2$ is smaller than its variance (Table~\ref{tab:mad}), so the two terms are on different scales and the subtraction likely removes too much, underestimating the prior variance and over-shrinking dispersions toward the trend. Squared MADs do not add across independent components the way variances do, so neither subtraction is exact.
+
+\begin{table}[ht]\centering\small
+\caption{MAD$^2$ vs.\ exact variance of $\log(\chi^2_k/k)$ ($4\times10^6$ draws).}\label{tab:mad}
+\begin{adjustbox}{max width=\linewidth}
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+$k$ & 4 & 5 & 6 & 8 & 10 & 20 & 50\\
+\midrule
+$\psi_1(k/2)$ & 0.645 & 0.490 & 0.395 & 0.284 & 0.221 & 0.105 & 0.041\\
+MAD$^2$ & 0.570 & 0.444 & 0.364 & 0.267 & 0.211 & 0.103 & 0.040\\
+ratio & 0.88 & 0.91 & 0.92 & 0.94 & 0.95 & 0.98 & 0.99\\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+
+\paragraph{Analysis} (\file{a5\_priorvar.R}).
+As a sensitivity analysis we replaced $\psi_1$ by the MAD$^2$ of $\log\chi^2_k/k$, which puts both terms on the MAD scale, and refit. This changed between 1 and 27 calls (Table~\ref{tab:priorvar}).
+
+\begin{table}[ht]\centering\small
+\caption{Prior variance and DE calls with the current subtraction ($\psi_1$) and with the sampling MAD$^2$ subtracted instead (sensitivity analysis).}\label{tab:priorvar}
+\begin{adjustbox}{max width=\linewidth}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Data & df & $\hat\sigma_d^2$ current & MAD$^2$ subtracted & DE current / alternative & calls changed\\
+\midrule
+airway, \code{\textasciitilde dex} & 6 & 0.921 & 0.953 & 2700 / 2723 & 27\\
+Bottomly 3 vs.\ 3 & 4 & 0.250 (floor) & 0.268 & 2984 / 2995 & 17\\
+Bottomly, \code{\textasciitilde experiment+strain} & 17 & 0.578 & 0.582 & 1922 / 1921 & 1\\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+The effect is real but small. The 0.25 floor often hides it, and it vanishes as the degrees of freedom grow.
+For 1--3 residual df DESeq2 uses a separate Monte Carlo matching procedure that does not have this problem.
+
+\paragraph{Likely impact on real studies.}
+This affects every analysis with 4 or more residual degrees of freedom, but the effect is small and often hidden by the 0.25 floor. It is unlikely to change a study's conclusions.
+
+\paragraph{Raised on GitHub or Bioconductor support?}
+No.
+
+\begin{docbox}
+No, and the documentation describes a different estimator. \code{?estimateDispersionsGeneEst} says the prior variance is ``the difference between the \emph{mean squared residuals} of gene-wise estimates to the fitted dispersion and the expected sampling variance''. Mean squared residuals would be consistent with subtracting $\psi_1$, but the code uses the MAD. Users cannot avoid the issue except by supplying \code{dispPriorVar} themselves.
+\end{docbox}
+
+%----------------------------------------------------------------------
+\subsection{\code{fitType="local"} estimates a different (lower) trend than \code{"parametric"}}\label{sec:local}
+
+\paragraph{The bug.}
+The parametric trend is a Gamma GLM with identity link fit to the gene-wise dispersion estimates on the natural scale, so it estimates $E[\hat\alpha]$.
+The local trend (\file{R/core.R:2219}) is a \code{locfit} regression of $\log\hat\alpha$ on $\log\bar\mu$, so it estimates $\exp E[\log\hat\alpha]$, a geometric mean.
+For $k$ residual degrees of freedom, $\hat\alpha/\alpha$ behaves roughly like $\chi^2_k/k$, so the local trend sits at about $\exp\{\psi(k/2)-\log(k/2)\}$ times the true dispersion: 0.76 at $k=4$, 0.84 at $k=6$, 0.90 at $k=10$.
+Both trends are then used identically, as the centre of the prior on $\log\alpha$ and the outlier reference.
+When the parametric fit fails, DESeq2 \emph{silently} switches to the local fit (\file{R/core.R:893}; a message is printed, but the target quantity changes).
+
+\begin{figure}[t]\centering
+\includegraphics[width=\linewidth, alt={Three panels. The local trend sits at 0.75 of the true dispersion with 4 residual df, rising to 0.93 with 18, matching theory, while the parametric and mean fits are unbiased. In real null splits without batch in the design the local fit makes the most calls and edgeR almost none; with batch in the design all three methods make calls in about half the splits, edgeR included. In simulation 1.6\% (parametric) and 2.7\% (local) of null p-values fall below 0.01.}]{figures/small_sample.pdf}
+\caption{In small experiments DESeq2's local dispersion trend is biased low and, in simulation, both it and the Normal-reference Wald test are anti-conservative; the real-data null is sensitive to batch. (A) Fitted trend divided by the true dispersion (0.1) in simulations, three replicates per residual df, for the parametric (blue circles), mean (light blue diamonds) and local (vermillion squares) fits; dashed, the theoretical bias $\exp E\log(\chi^2_k/k)$ of a log-scale fit; dotted, no bias. (B) DE calls at FDR 0.1 in random 3 vs.\ 3 splits of Bottomly mice within one strain, with design \code{\textasciitilde g} (filled; 20 splits) and \code{\textasciitilde batch+g} (open; the 19 splits where it is estimable); points are splits, bars are means (symmetric log scale). (C) Proportion of 8000 simulated null genes (3 vs.\ 3) with $p<0.01$, with 95\% Wilson intervals; dotted line, nominal 0.01.}\label{fig:small_sample}
+\end{figure}
+
+\paragraph{Analysis 1: simulation} (\file{a7\_sims.R}).
+Under a constant true dispersion of 0.1, the local trend matches the theoretical bias closely (Figure~\ref{fig:small_sample}A).
+In a 3 vs.\ 3 null simulation (8000 genes, all null), the lower trend raises the false-positive rate by a further 60\% over the parametric fit, to $2.7\times$ nominal at 1\% and $5\times$ at 0.1\% (Table~\ref{tab:null-sim}, Figure~\ref{fig:small_sample}C).
+
+\begin{table}[ht]\centering\small
+\caption{Calibration in a 3 vs.\ 3 null simulation (8000 genes, true dispersion 0.1).}\label{tab:null-sim}
+\begin{adjustbox}{max width=\linewidth}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Method & median final dispersion (true 0.1) & $P(p<0.01)$ & $P(p<0.001)$\\
+\midrule
+DESeq2 parametric & 0.095 & 0.0164 & 0.0025\\
+DESeq2 local & 0.078 & \textbf{0.0265} & \textbf{0.0053}\\
+DESeq2 parametric + \code{useT} & 0.095 & 0.0000 & 0.0000\\
+DESeq2 local + \code{useT} & 0.078 & 0.0001 & 0.0000\\
+edgeR QL F-test & -- & 0.0109 & 0.0011\\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+
+\paragraph{Analysis 2: real data null experiment} (\file{a6\_local\_trend.R}, \file{a9\_null\_batch.R}).
+We drew 20 random 3 vs.\ 3 splits of the 10 C57BL/6J mice in Bottomly et al.\ (same strain, so there is no strain difference) and analysed each with the design \code{\textasciitilde g} and, where estimable (19 splits), \code{\textasciitilde batch+g}, since the mice come from three sequencing batches (Table~\ref{tab:null-real}, Figure~\ref{fig:small_sample}B).
+Without batch, the local trend is 28\% below the parametric trend, doubles the rate of small $p$-values and gives a mean of 82 calls per split against 11; but two splits in which batches are unbalanced between the groups (splits 4 and 12) account for 92\% and 89\% of these calls, and the medians are 1 and 0.5.
+With batch in the design, both splits give no calls for any method, and the picture changes: edgeR's QL test makes calls in 9 of 19 splits (none without batch), DESeq2's parametric fit in 8 (9 without) and the local fit in 10 (12 without), with only 2 residual degrees of freedom.
+The real-data null therefore does not rank the packages: it is dominated by batch structure, which is either a real difference between the groups (without batch in the design) or leaves too few degrees of freedom to estimate the dispersion well (with it).
+One comparison is stable: in every split and under both designs, the local fit made at least as many calls as the parametric fit.
+
+\begin{table}[ht]\centering\small
+\caption{Random 3 vs.\ 3 splits of C57BL/6J mice (Bottomly et al.): DE calls at FDR 0.1 without and with sequencing batch in the design, on the 19 splits where \code{\textasciitilde batch+g} is estimable. Because batches are unbalanced between groups in some splits, calls without batch are not all false.}\label{tab:null-real}
+\begin{adjustbox}{max width=\linewidth}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+& \multicolumn{2}{c}{design \code{\textasciitilde g}} & \multicolumn{2}{c}{design \code{\textasciitilde batch+g}}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Method & mean / median calls & splits with $\ge1$ call & mean / median calls & splits with $\ge1$ call\\
+\midrule
+DESeq2 parametric & 11.3 / 0 & 9 / 19 & 28.4 / 0 & 8 / 19\\
+DESeq2 local & 84.5 / 1 & 12 / 19 & 61.7 / 2 & 10 / 19\\
+edgeR QL F-test & 0 / 0 & 0 / 19 & 48.4 / 0 & 9 / 19\\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+DESeq2 rows use the default independent filtering and Cook's cutoff; with both turned off the splits with $\ge1$ call are 9 and 7 (parametric) and 12 and 10 (local). On all 20 splits without batch, the counts are 10 (parametric), 13 (local) and 1 (edgeR), with means 11.5, 82.4 and 0.05, and \code{useT=TRUE} made no calls.
+
+\paragraph{Analysis 3: a real comparison.}
+For the actual strain comparison in Bottomly et al., using 3 C57BL/6J vs.\ 3 DBA/2J mice from the same sequencing batch (experiment 4), the local trend is 31\% lower (median 0.031 vs.\ 0.045). DESeq2 reports \textbf{822} genes at FDR $<0.1$ with \code{fitType="local"} against \textbf{427} with the default parametric fit.
+Without truth labels we cannot say how many of the extra calls are false; the simulation (Analysis~1) shows that the local fit is anti-conservative in this setting.
+
+\paragraph{Likely impact on real studies.}
+This affects every analysis run with \code{fitType="local"}, and every analysis where the parametric fit fails and DESeq2 substitutes the local fit.
+In small experiments (2--3 replicates per group) the simulated type~I error at 1\% was $2.7\times$ nominal, against $1.6\times$ for the parametric fit, so the DE lists of such studies are likely to contain excess false positives.
+
+\paragraph{Raised on GitHub or Bioconductor support?}
+The symptom has been reported, but not its cause. On GitHub, \code{fitType} comes up only in unrelated contexts, for example \#116 (\code{fitType} not passed on in parallel LRT execution) and \#12 (user code that falls back to \code{"local"} when the parametric fit errors).
+On the support site, users have reported that the local fit gives more DE genes: 58 up and 11 down against 13 up and 1 down with the parametric fit (post 75974), and more genes in a 3-replicate design (post 95436). The replies judged both fits acceptable or preferred the parametric fit for its handling of outlying dispersions; none attributed the difference to a bias in the local trend.
+
+\begin{docbox}
+Partly. The default is \code{parametric}, which is unbiased. But the vignette (``Local or mean dispersion fit'') presents \code{local} as an equivalent alternative that ``can be prespecified''. The fallback message tells users to ``specify fitType='local' or 'mean' to avoid this message next time'', which encourages switching to the biased fit permanently. Nothing in the documentation says that the two fit types estimate different quantities.
+\end{docbox}
+
+%----------------------------------------------------------------------
+\subsection{The Wald test uses a Normal reference distribution regardless of degrees of freedom}\label{sec:wald}
+
+\paragraph{The issue.}
+By default (\code{useT=FALSE}), Wald statistics are compared with $N(0,1)$ (\file{R/core.R:1513}, \file{R/results.R:1139}), even with 4 residual degrees of freedom. This ignores the uncertainty in the estimated dispersion.
+This is a design choice rather than a coding error, but it is the opposite of edgeR's quasi-likelihood F-test and limma's moderated $t$, and it produces anti-conservative tests in small experiments.
+
+\paragraph{Analysis.}
+With the unbiased parametric trend, the Normal reference alone makes the test anti-conservative in a 3 vs.\ 3 simulation, and the available $t$ reference over-corrects (Table~\ref{tab:null-sim}, Figure~\ref{fig:small_sample}C).
+In that simulation, the parametric analysis gives $P(p<0.01)=0.0164$ (95\% interval 0.014--0.019; 131 of 8000 genes) and $P(p<0.001)=0.0025$, which is $1.6\times$ and $2.5\times$ nominal, against $0.0109$ and $0.0011$ for edgeR QL.
+Switching to \code{useT=TRUE} with the default df $=m-p$ over-corrects: no rejections at 1\%. The $t_{m-p}$ reference ignores the strength borrowed by the dispersion prior.
+The real-data null splits (Section~\ref{sec:local}, Table~\ref{tab:null-real}) do not separate the Normal reference from edgeR's QL test: which made more calls depended on whether sequencing batch was in the design.
+
+\paragraph{Likely impact on real studies.}
+This is the default for every Wald analysis. With 2--3 replicates per group, which is common in practice, the false-positive rate moderately exceeds nominal, so many small studies are likely affected, mainly at borderline significance.
+
+\paragraph{Raised on GitHub or Bioconductor support?}
+Partly. In post 9143427 (2022) a user with 3 vs.\ 3 samples asked for the Wald statistic to be compared with a $t$ distribution; the reply pointed to \code{useT} and the \code{df} argument of \code{nbinomWaldTest}. The calibration of either reference has not been discussed.
+
+\begin{docbox}
+Partly. \code{useT} is documented in \code{?DESeq} and \code{?nbinomWaldTest}, but the vignette recommends it only for single-cell data. For small bulk experiments the documented default is the Normal reference, and the available alternative over-corrects.
+\end{docbox}
+
+%----------------------------------------------------------------------
+\subsection{Minor implementation issues}\label{sec:minor}
+These were found by reading the code. They were not quantified, or are expected to have small effects, and none is likely to change a study's conclusions.
+Only item~6 has been raised, on GitHub and not on the support site: \#131 (September 2026) reported the truncation of replacement counts. The maintainer declined it, citing the repository's issue policy (``This change will not be taken up'').
+\begin{enumerate}[leftmargin=*]
+\item \textbf{\code{useCR} ignored on grid refits.} In \code{estimateDispersionsMAP}, rows that fail to converge are refit on a grid with \code{useCRSEXP=TRUE} hard-coded (\file{R/core.R:1061}), so \code{estimateDispersions(useCR=FALSE)} is not honoured for those rows. \emph{Docs:} \code{?estimateDispersions} presents \code{useCR} as a global switch.
+\item \textbf{Weights in the Cox--Reid term.} The weighted dispersion likelihood multiplies each log NB term by its weight (\file{src/DESeq2.cpp:53}), but the Cox--Reid term uses unweighted working weights $\mu/(1+\alpha\mu)$, only thresholding rows by \code{weightThreshold} (\file{src/DESeq2.cpp:46}). The coefficient fit, by contrast, uses $w\mu/(1+\alpha\mu)$. edgeR's documentation calls multiplying the log probabilities by the weights ``incorrect'' and uses a scaled-NB interpretation with weights in both terms. \emph{Docs:} DESeq2 does not specify what its weights mean.
+\item \textbf{\code{minmu} in contrasts.} \code{results(..., contrast=)} recomputes standard errors with \code{minmu=0.5} unless the user passes \code{minmu} again. The single-cell recipe sets \code{minmu=1e-6} in \code{DESeq()} but does not tell users to repeat it in \code{results()}, so contrast standard errors use a different clamp from the fit. \emph{Docs:} \code{?results} documents the argument, but the vignette recipe omits it.
+\item \textbf{\code{alpha\_hat} vs.\ \code{dispersions(object)}.} \code{fitNbinomGLMs} computes the reported log-likelihood with \code{dispersions(object)} rather than the \code{alpha\_hat} it was given (\file{R/fitNbinomGLMs.R:182}). This is latent: current callers either pass no \code{alpha\_hat} or ignore the log-likelihood.
+\item \textbf{Unreachable branch.} \code{localDispersionFit} returns a numeric vector instead of a function when all dispersions are tiny (\file{R/core.R:2214}). This would break \code{dispersionFunction<-}, but the branch cannot currently be reached.
+\item \textbf{Outlier replacement value.} Replaced counts are the trimmed mean of normalized counts over \emph{all} samples, truncated (not rounded) to integers. For a truly differentially expressed gene this pulls an outlier toward the other group. This is documented behaviour, but it is a questionable choice.
+\end{enumerate}
+
+%======================================================================
+\clearpage
+\section{edgeR}\label{sec:edger}
+
+Table~\ref{tab:edger-summary} lists the edgeR issues; the two that change results are the design no longer stored by \code{estimateDisp()} (Section~\ref{sec:e-design}) and, in the released edgeR~5.0.0, the direction lost by \code{decideTests()} on exact-test results (Section~\ref{sec:e-dtexact}).
+
+\begin{table}[ht]\centering\small
+\caption{Summary of edgeR findings.}\label{tab:edger-summary}
+\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\linewidth}{@{}r>{\raggedright\arraybackslash}p{4.0cm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{2.8cm}>{\raggedright\arraybackslash}p{1.6cm}@{}}
+\toprule
+& Issue & Effect in our analyses & Docs protect user? & Raised publicly? \\
+\midrule
+4.0 & development source does not build (tables missing since 5.1.1) & package cannot be installed or loaded & n/a & Yes (issue \#1, unfixed) \\
+4.1 & \code{estimateDisp()} no longer stores the design (5.x regression) & if the stored design is relied upon: 874 instead of 1638 DE genes (batch term silently dropped) & Largely (docs always pass \code{design}) & No \\
+4.2 & \code{estimateDisp()} fails on zero genes & error (\code{object 'prior.n' not found}) & n/a & No \\
+4.3 & \code{glmQLFit()} silently ignores removed arguments \code{top.proportion}, \code{keep.unit.mat} & user setting ignored; effect on DE calls $\le 2$ genes & No; removal not in NEWS & No \\
+4.4 & rewritten common-dispersion step drops \code{dispCoxReid} filtering/subsetting & none unless $\gtrsim 5\times10^5$ genes & n/a & No \\
+4.5 & \code{decideTests(lfc=)} thresholds the shrunk logFC & 1 gene of 148 & Yes; docs advise against \code{lfc} & No \\
+4.6 & \code{decideTests()} on \code{exactTest()} results loses the direction (released 5.0.0) & down genes coded +1; with \code{lfc=1} no gene called & Partly (User's Guide avoids this route) & Yes (support site; fixed in 5.1.3) \\
+4.7 & minor issues (unreachable check, wrong-length \code{Dvec}, misleading comments, duplicated argument check) & none & n/a & No \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+%----------------------------------------------------------------------
+\setcounter{subsection}{-1}
+\subsection{The development source does not build}\label{sec:e-build}
+
+\paragraph{The bug.}
+Commit \code{13ca934} (edgeR~5.1.1, 24 November 2026, ``Improved Chebyshev interpolations for adjusted deviance calculations'') rewrote \file{src/ql\_weights.c} to read its interpolation coefficients from a table declared in \file{src/edgeR.h:363} as \code{extern const double ql\_bin\_alpha[]}.
+No file in the repository defines that table, in that commit or in 5.1.2 and 5.1.3.
+The package compiles, but loading the shared library fails with \code{symbol not found in flat namespace '\_ql\_bin\_alpha'}. We reproduced this on macOS/arm64 at commit \code{14715d8}.
+The 5.1.2 commit updated the saved test output to reflect ``the Chebyshev adjusted deviance updates in 5.1.1''. That suggests the defining file exists only in the developer's local copy.
+
+\paragraph{Likely impact on real studies.}
+None on results: no one can be running this code. The Bioconductor devel build of edgeR has failed for two weeks, which blocks devel testing of every package that depends on edgeR. The released edgeR~5.0.x is unaffected.
+
+\paragraph{Raised on GitHub or Bioconductor support?}
+Yes, on GitHub only: \code{SmythLab/edgeR} issue \#1 (2 December 2026), which links the failing Bioconductor build report. It has no reply, and 5.1.3 (3 December) did not fix it.
+
+%----------------------------------------------------------------------
+\subsection{\code{estimateDisp()} no longer stores the design matrix}\label{sec:e-design}
+
+\paragraph{The bug.}
+In \file{R/estimateDisp.R:17} the DGEList method ends with
+\begin{center}\code{if(is.null(design) \&\& !is.null(d\$design)) y\$design <- y\$design}\end{center}
+which assigns the object's design to itself. A design supplied by the user is never stored, and neither is a default design built from the groups.
+In edgeR~4.6.3 the same method stored the design (\code{y\$design <- design}), and \code{?estimateDisp} still documents \code{design} as a component that ``\code{estimateDisp.DGEList} adds\ldots\ to the input \code{DGEList} object''.
+Downstream functions (\code{glmQLFit}, \code{glmFit}, \code{filterByExpr}) fall back to \code{y\$design} when no design is passed, and then to the one-way layout \code{\textasciitilde group}.
+So in 5.x, \code{y <- estimateDisp(y, design); fit <- glmQLFit(y)} fits a different model from the one the dispersions were estimated under.
+
+\paragraph{Analysis.}
+Taking the design from the object instead of passing it loses 764 of 1638 DE genes and gains none (Table~\ref{tab:edger-design}, Figure~\ref{fig:edger_design}).
+We used the Bottomly data with design \code{\textasciitilde experiment + strain}, ran \code{estimateDisp(y, design)} and then \code{glmQLFit(y)} without a design in edgeR~5.1.0 (\file{e1\_dev.R}), and compared with passing the design explicitly.
+
+\begin{table}[ht]\centering\small
+\caption{Strain DE calls in the Bottomly data with the design passed to \code{glmQLFit} or taken from the \code{DGEList} after \code{estimateDisp(y, design)}, edgeR~5.1.0.}\label{tab:edger-design}
+\begin{adjustbox}{max width=\linewidth}
+\begin{tabular}{@{}lllcc@{}}
+\toprule
+Call & model fitted & DE (FDR $<0.05$) & only this call & only the other call\\
+\midrule
+\code{glmQLFit(y, design)} & \code{\textasciitilde experiment + strain} & 1638 & 764 & \\
+\code{glmQLFit(y)} & \code{\textasciitilde group} (batch dropped) & 874 & 0 & 764\\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+
+\begin{figure}[ht]\centering
+\includegraphics[width=0.55\linewidth, alt={Scatter plot of p-values with and without the design. Most genes fall below the diagonal: dropping the batch term weakens the evidence, and 764 genes that are DE with the full design are no longer DE; no gene becomes DE only without it.}]{figures/edger_design.pdf}
+\caption{Because edgeR~5's \code{estimateDisp()} does not store the design, \code{glmQLFit(y)} silently drops the batch term and loses 764 of 1638 DE genes. Per-gene $-\log_{10}p$ for the strain effect in the Bottomly data with the design \code{\textasciitilde experiment + strain} passed explicitly (x) and taken from the DGEList after \code{estimateDisp(y, design)} (y), edgeR~5.1.0; genes DE (FDR $<0.05$) only with the design in orange, DE either way in purple triangles, not DE in gray; dashed line, $y=x$.}\label{fig:edger_design}
+\end{figure}
+
+In edgeR~4.6.3, where the design is stored, both calls fit \code{\textasciitilde experiment + strain}.
+When no design is given to \code{estimateDisp} the default design is the group design either way, and results are unchanged (verified: identical QL tables).
+
+\paragraph{Likely impact on real studies.}
+This affects analyses run with edgeR~5.x that pass the design to \code{estimateDisp()} but not to the later fitting call, and code written against the documented behaviour, such as pipelines that read \code{y\$design}.
+For designs with blocking or batch terms the change is large and silent: no warning is given and the output looks normal.
+Analyses that pass \code{design} to every function, as the User's Guide does, are unaffected.
+edgeR~5.x had been released only shortly before this review, so few published studies can yet be affected. The risk is for analyses being run now.
+
+\paragraph{Raised on GitHub or Bioconductor support?} No.
+
+\begin{docbox}
+Largely yes. The User's Guide and the examples always pass \code{design} to every function. The manual pages for \code{glmFit} and \code{glmQLFit} describe the default design as the one-way layout or a column of ones, and do not mention the \code{y\$design} fallback, so a user following them would pass the design explicitly. The one documentation-based route into the bug is \code{?estimateDisp}, which promises that the design is stored, so code that reads \code{y\$design} after \code{estimateDisp()} is affected.
+\end{docbox}
+
+%----------------------------------------------------------------------
+\subsection{\code{estimateDisp()} fails on an empty input}\label{sec:e-empty}
+
+\paragraph{The bug.}
+\file{R/estimateDisp.R:49} returns early for zero rows with \code{list(span=span, prior.df=prior.df, prior.n=prior.n)}, but \code{prior.n} is not defined at that point.
+
+\paragraph{Analysis.}
+Running the clone's \code{estimateDisp.default} on a $0\times4$ matrix gives \code{Error: object 'prior.n' not found}. The early return appears intended to make this case succeed.
+
+\paragraph{Likely impact on real studies.}
+This causes no wrong results, only a crash. It can interrupt automated pipelines that run edgeR over many subsets, such as pseudobulk analyses per cell type where filtering can remove every gene in a rare cell type.
+
+\paragraph{Raised on GitHub or Bioconductor support?} No.
+
+\begin{docbox}
+Not applicable: the documentation does not discuss empty inputs.
+\end{docbox}
+
+%----------------------------------------------------------------------
+\subsection{\code{glmQLFit()} silently ignores the removed arguments \code{top.proportion} and \code{keep.unit.mat}}\label{sec:e-topprop}
+
+\paragraph{The bug.}
+edgeR~4.x \code{glmQLFit()} accepted \code{top.proportion} (the share of the most abundant genes used to estimate the common NB dispersion) and \code{keep.unit.mat} (return unit deviance, df and leverage matrices). edgeR's NEWS file introduces and documents both.
+In 5.x both arguments have been removed from the function's argument list. The NEWS entries for 5.0--5.1 do not mention the removal.
+Because \code{glmQLFit.default} passes \code{...} on to \code{glmFit.default}, which accepts and ignores \code{...}, a call such as \code{glmQLFit(y, design, top.proportion=0.5)} raises no error or warning, and the argument has no effect. The proportion is now computed internally in C (\file{src/coxreid.c:183}).
+Likewise, \code{keep.unit.mat=TRUE} silently returns a fit without \code{leverage}, \code{unit.deviance.adj} and \code{unit.df.adj}.
+
+\paragraph{Analysis.}
+The ignored setting would have changed the working dispersion by up to a third but at most two DE calls (Table~\ref{tab:topprop}).
+In edgeR~5.1.0, \code{glmQLFit(y, design, top.proportion=0.5)} returns exactly the same dispersions as the default, and \code{keep.unit.mat=TRUE} returns no \code{leverage}, both silently (\file{e\_dev.R}).
+To gauge what the ignored setting would have changed, we used edgeR~4.6.3, which still honours it (\file{e\_edger.R}).
+
+\begin{table}[ht]\centering\small
+\caption{Working common dispersion and DE calls by \code{top.proportion} in edgeR~4.6.3, which still honours it.}\label{tab:topprop}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Data & \code{top.proportion} & common dispersion & DE (FDR $<0.05$)\\
+\midrule
+Bottomly, \code{\textasciitilde experiment+strain} & 0.10 (default) / 0.5 / 1 & 0.0143 / 0.0164 / 0.0190 & 1638 / 1637 / 1636\\
+Bottomly 3 vs.\ 3 & 0.12 (default) / 0.5 / 1 & 0.0106 / 0.0133 / 0.0159 & 3469 / 3469 / 3470\\
+\bottomrule
+\end{tabular}
+\end{table}
+Changing the setting moves the working common dispersion by up to a third, but changes at most two DE calls. The QL F-test is designed to be insensitive to this working dispersion, and it is.
+
+\paragraph{Likely impact on real studies.}
+Results are essentially unaffected: anyone who set \code{top.proportion} gets the default instead, with negligible consequences.
+Code that sets \code{keep.unit.mat=TRUE} and then uses the unit matrices (for example custom sample-weighting or diagnostic code) will find \code{NULL} components and either fail later or silently skip a step.
+
+\paragraph{Raised on GitHub or Bioconductor support?} No.
+
+\begin{docbox}
+No. The current manual no longer lists the arguments, but nothing tells users of existing code that they have been removed: there is no NEWS entry, no deprecation warning, and no error.
+\end{docbox}
+
+%----------------------------------------------------------------------
+\subsection{The rewritten common-dispersion step drops \code{dispCoxReid}'s filtering and subsetting}\label{sec:e-coxreid}
+
+\paragraph{The issue.}
+\code{glmQLFit()} (legacy=FALSE) now estimates the working common dispersion in one C call (\file{src/coxreid.c}, \code{coxreid\_disp\_top\_opt}) instead of calling \code{dispCoxReid()} on the top genes.
+The comments state that \code{dispCoxReid}'s \code{min.row.sum=5} filter, its \code{subset=10000} systematic subsetting and its \code{nonEstimable} design check are ``deliberately'' omitted.
+Relatedly, the comment in \file{R/dispCoxReid.R} still says fits are ``warm-starting'' from the previous dispersion, while \file{src/coxreid.c} says warm-starting was removed because it ``corrupted fits on degenerate genes''.
+
+\paragraph{Analysis.}
+The omissions cannot matter at realistic gene numbers.
+The selected genes are the most abundant ones, so the \code{min.row.sum} filter cannot bind. Subsetting would only trigger when the number of top genes is at least 20{,}000. With 4 residual df that requires about $5\times10^{5}$ genes (2{,}000 top genes at $2\times10^4$; 6{,}549 at $10^5$; 23{,}301 at $5\times10^5$).
+A rank-deficient design is still rejected by \code{glmFit} immediately afterwards.
+
+\paragraph{Likely impact on real studies.} None for realistic gene numbers.
+
+\paragraph{Raised on GitHub or Bioconductor support?} No.
+
+\begin{docbox}
+Not applicable: the behaviour change is internal, and only the code comments are inconsistent.
+\end{docbox}
+
+%----------------------------------------------------------------------
+\subsection{\code{decideTests(lfc=)} thresholds the shrunk, not the tested, log fold change}\label{sec:e-lfc}
+
+\paragraph{The issue.}
+By default \code{glmFit}/\code{glmQLFit} report log fold changes shrunk by \code{prior.count=0.125}, while the tests use the unshrunk coefficients.
+\code{decideTests(..., lfc=)} applies its fold-change cutoff to the shrunk \code{logFC} (\file{R/decidetestsDGE.R}). For low-count genes this can remove a gene whose tested fold change exceeds the cutoff.
+This is a design choice, the opposite of DESeq2, which reports unshrunk MLEs by default.
+
+\paragraph{Analysis} (\file{e\_edger.R}).
+Shrinkage removed one gene from the thresholded list.
+In the Bottomly data with \code{\textasciitilde experiment+strain}, of 1638 genes significant at FDR $<0.05$, 148 have an unshrunk $|\log_2\mathrm{FC}|\ge1$. \code{decideTests(lfc=1)} keeps 147.
+The one gene dropped by shrinkage has an unshrunk $|\log_2\mathrm{FC}|$ of 1.009. \code{glmTreat(lfc=1)}, the recommended alternative, calls 56.
+
+\paragraph{Likely impact on real studies.}
+Small: shrinkage by \code{prior.count=0.125} only matters for genes with very low counts, and such genes are rarely significant.
+
+\paragraph{Raised on GitHub or Bioconductor support?} No.
+
+\begin{docbox}
+Yes. \code{?decideTests.DGELRT} states that fold-change cutoffs ``are not recommended'' and advises using \code{glmTreat} and leaving \code{lfc} at its default.
+\end{docbox}
+
+%----------------------------------------------------------------------
+\subsection{\code{decideTests()} on \code{exactTest()} results loses the direction in edgeR~5.0.0}\label{sec:e-dtexact}
+
+\paragraph{The bug.}
+In edgeR~4.99.0, \code{.decideTestsDGE} (\file{R/decidetestsDGE.R}) began choosing the effect column with \code{is.null(object\$dispersion)}, to support the new binomial tests. A \code{DGEExact} object from \code{exactTest()} has no \code{dispersion} component, so the code looks for a \code{logOR} column, does not find it, and takes the multi-contrast branch, which codes every significant gene as +1 (``Sig'') whatever its direction.
+We did not find this by reading the source, because edgeR~5.1.3, the version we read, had already fixed it. It was reported on the Bioconductor support site on 2 December 2026 (post 9164050) and fixed the next day in 5.1.3 (commit \code{14715d8}, ``Revise decideTests() to restore correct behaviour for exactTest() output''). The release branch (Bioconductor~3.24, edgeR~5.0.0) is unchanged.
+
+\paragraph{Analysis.}
+We reran the example from that report (2000 simulated genes, 2 vs.\ 2, 100 genes up and 100 down fourfold) in edgeR~5.1.0, which has the same code as 5.0.0. Of the 100 down-regulated genes, 81 were significant and all 81 were coded +1; with \code{lfc=1} no gene was called. With the 5.1.3 \code{decideTests} the same 81 genes are coded $-1$, and \code{lfc=1} calls 171 of the 200 changed genes.
+
+\paragraph{Likely impact on real studies.}
+This affects classic \code{exactTest()} analyses run with the released edgeR~5.0.0 that take up and down calls or their counts from \code{decideTests()}: down-regulated genes are reported as up-regulated, and a fold-change threshold silently removes every gene. \code{topTags()}, the \code{logFC} column and the GLM and QL pipelines are correct.
+
+\paragraph{Raised on GitHub or Bioconductor support?}
+Yes, on the support site (post 9164050, 2 December 2026); fixed in development 5.1.3, not yet in the release.
+
+\begin{docbox}
+No. \code{?decideTests} lists \code{exactTest} output as a valid input. The User's Guide applies \code{decideTests} only to GLM and QL results, so users who follow it exactly are not affected, but nothing warns against the exact-test route.
+\end{docbox}
+
+%----------------------------------------------------------------------
+\subsection{Minor issues}\label{sec:e-minor}
+None of these affects results, and none has been raised on GitHub or the support site.
+\begin{enumerate}[leftmargin=*]
+\item \textbf{Unreachable check in \code{exactTest}.} \file{R/exactTest.R:62} tests \code{n1==0} where \code{n2==0} is meant, and the message lacks a space. Empty groups are rejected earlier (verified), so the check is never reached.
+\item \textbf{Wrong-length \code{Dvec} in \code{glmLRT}.} \file{R/glmfit.R:183} creates \code{Dvec} with length equal to the number of libraries instead of the number of coefficients. \code{diag()} silently truncates it, and contrast LRTs agree exactly with reparametrized coefficient LRTs (verified).
+\item \textbf{Misleading comment on weights.} \file{src/compute\_apl.c} says the weighted log-likelihood is ``the same as \code{rowSums(weights*dnbinom(...))}''. The code (correctly, per \file{R/adjustedProfileLik.R}) treats weighted counts as averages of $w$ counts, which is a different quantity.
+\item \textbf{Duplicated argument check.} \code{filterByExpr.default} tests \code{missing(max.n.samples)} twice when deciding whether to warn that individually set arguments are overridden by \code{preset}. It is harmless, because the check is a logical AND over the remaining arguments.
+\end{enumerate}
+
+%======================================================================
+\section{Discussion}\label{sec:discussion}
+
+The problems with the largest effect on error control are not coding errors but two statistical choices that DESeq2 makes for small experiments: a dispersion trend fit on the log scale, and a Normal reference for the Wald test.
+In a 3 vs.\ 3 null simulation each was anti-conservative where edgeR's QL F-test was close to nominal, and \code{fitType="local"} roughly doubled the calls in a real 3 vs.\ 3 comparison (822 vs.\ 427). Real-data null splits of the Bottomly mice did not rank the packages, because the result depended on whether sequencing batch was in the design (Figure~\ref{fig:small_sample}B); the evidence for these two issues is the simulation and the mechanism.
+DESeq2's own alternative, \code{useT=TRUE}, removed the false calls but made no rejections at 1\% in simulation, so neither of DESeq2's reference distributions is calibrated with 3 replicates per group; edgeR's QL F-test and limma's moderated $t$ take the strength borrowed by the prior into account in their degrees of freedom.
+
+Most of the coding errors in DESeq2 matter mainly outside bulk RNA-seq.
+The intercept-only shortcut in the LRT and the unweighted division in \code{baseMean} changed few calls on the Bottomly and airway data, but the configurations that maximize them (the LRT against \code{\textasciitilde 1}, widely varying size factors, ZINB-WaVE weights) are the ones the vignette recommends for single-cell data.
+The exception is the shrinkage bug (Section~\ref{sec:shrink}), which affects bulk studies with at least 7 replicates per group and can reverse the reported direction of significant genes. It and the dropped \code{useT} (Section~\ref{sec:useT}) both come from outlier replacement: genes refit on replaced counts do not carry that fit's state into later steps.
+The edgeR issues we found are mostly recent regressions: the development source has not built since 24 November 2026, edgeR~5's \code{estimateDisp()} no longer keeps the design, which in a batch design halved the DE list, and the released edgeR~5.0.0 reports down-regulated genes from \code{exactTest()} as up-regulated in \code{decideTests()}. Our reading of the 5.1.3 source missed this last bug because it had been fixed there; the support-site search found it.
+Not all edgeR problems are recent or confined to the files we read. The edgePython README lists edgeR bugs found while checking that port against edgeR~5.0 (\url{https://github.com/pachterlab/edgePython#edger-bugs-corrected-in-edgepython}); one, \code{estimateDisp(trend.method="none")} failing when \code{min.row.sum} filters out any gene, we reproduced in edgeR 4.6.3 (``non-conformable arrays''). These are non-default paths, like several of the DESeq2 issues above, and a review of the same breadth for both packages might change the balance.
+
+\paragraph{Limitations.}
+DESeq2 analyses were run on 1.48.2 after we verified that the functions involved are identical in 1.55.3, and edgeR analyses on 5.1.0 because 5.1.3 does not build; QL p-values from 5.1.3 would differ slightly.
+The real-data results are limited to one mouse data set (Bottomly et al.) and, for some issues, airway; other designs and organisms may show larger or smaller effects.
+The real-data null splits are dominated by sequencing batch: without batch in the design some calls are real batch differences, and with it only 2 residual degrees of freedom remain, so they cannot rank the packages.
+The simulations assume NB counts with the stated dispersions and size-factor spreads.
+The searches of GitHub and the Bioconductor support site were by keyword, so reports worded differently may have been missed, and DESeq2 has restricted new GitHub issues to collaborators since autumn 2026.
+Statements about likely impact on real studies are inferred from the conditions each bug needs and from these analyses.
+
+\paragraph{Implications.}
+Section~\ref{sec:users} lists, workflow by workflow, what each finding can change and what users can do about it. The most common cases are these.
+DESeq2 users with 2 or 3 replicates per group should keep the default parametric trend and treat borderline calls with caution until the package offers a test calibrated for few replicates.
+edgeR~5 users should pass the design to every function rather than rely on the copy stored in the \code{DGEList}, and users of the released 5.0.0 should take the direction of \code{exactTest()} calls from the sign of \code{logFC}.
+The Python port edgePython has been updated, on its development branch (\code{pachterlab/edgePython}, pull request \#19), to correct by default the edgeR bugs it reproduced: it stores the design in \code{estimate\_disp}, returns the intended empty result for zero genes, and honours \code{top\_proportion}. An option, \code{edgeR=True} (\code{--edgeR} for its server), restores edgeR's behaviour, bugs included, so that exact correspondence with edgeR remains available; tests compare that mode with edgeR~5 output. edgePython's \code{decide\_tests} codes the direction of exact-test calls correctly.
+
+%======================================================================
+\section{Not bugs but\ldots}\label{sec:notbugs}
+
+Many differences between DESeq2 and edgeR are neither errors nor inconsistencies within a package: the two make opposite, deliberate choices about the same statistical question. This section compares them. ``More defensible'' means better grounded for a typical bulk DE analysis with few replicates; it is a judgement, supported where possible by the analyses above and otherwise by the literature.
+
+\subsection{Where edgeR's choice is more defensible}
+
+\paragraph{Accounting for uncertainty in the dispersion.}
+This is the most consequential difference.
+DESeq2 estimates each gene's dispersion and then compares the Wald statistic with $N(0,1)$, as if that dispersion were known (Section~\ref{sec:wald}).
+edgeR's quasi-likelihood F-test~\cite{lund2012,chen2025} instead estimates, by empirical Bayes, how many degrees of freedom the prior on the dispersions is worth, and refers the statistic to an $F$ distribution with the residual plus prior degrees of freedom.
+This accounts for how uncertain the dispersion remains after borrowing strength across genes. DESeq2's \code{useT=TRUE} errs in the opposite direction from its Normal reference, using only the residual degrees of freedom and ignoring what the prior contributes.
+In our 3 vs.\ 3 simulation the Normal reference was anti-conservative, the $t$ reference made almost no rejections, and the QL F-test was close to nominal (Table~\ref{tab:null-sim}); the real-data null splits were too sensitive to batch to add to this (Table~\ref{tab:null-real}).
+
+\paragraph{Independent filtering.}
+DESeq2's \code{results()} chooses its \code{baseMean} filter threshold by the number of rejections it yields, taking a threshold at or near the maximum.
+The theory of independent filtering~\cite{bourgon2010} covers a filter fixed in advance; choosing the threshold from the test results is outside it and can in principle inflate the FDR, which motivated data-driven weighting methods with proven error control~\cite{ignatiadis2016}.
+The chosen threshold is also unstable: in Section~\ref{sec:lrt}, a small change in $p$-values moved it from 0.36 to 0.48 and changed 20 calls.
+edgeR's \code{filterByExpr} sets the filter from counts per million, library sizes and the design before any test is run.
+
+\paragraph{Outliers.}
+With 7 or more replicates, DESeq2 replaces counts flagged by Cook's distance with a trimmed mean over \emph{all} samples, which pulls an outlier in a truly DE gene toward the other group; with fewer replicates it sets the gene's $p$-value to \code{NA}. The replacement also creates a second fit whose state is not carried through consistently (Sections~\ref{sec:useT} and~\ref{sec:shrink}).
+edgeR offers ways to handle outliers inside the model, though neither is on by default and none of our comparisons used them: robust empirical Bayes (\code{robust=TRUE}) limits the influence of hypervariable genes on the prior~\cite{phipson2016}, and observation weights (\code{estimateGLMRobustDisp}) down-weight individual outlying counts~\cite{zhou2014}.
+Down-weighting within a model is more principled than editing the data, and it leaves one fit, but DESeq2's replacement has the advantage of being the default.
+
+\paragraph{Low counts.}
+edgeR~4 adjusts the QL deviances so that dispersion estimates are not biased by the discreteness of small counts~\cite{chen2025}.
+DESeq2 has no corresponding adjustment, and its clamping of fitted means at \code{minmu} produces the inconsistent likelihoods of Section~\ref{sec:minmu}.
+
+\subsection{Where DESeq2's choice is more defensible}
+
+\paragraph{Shrinkage of fold changes.}
+Both packages can report a shrunken fold change beside a $p$-value for the unshrunken one. edgeR does so by default: \code{glmFit} and \code{glmQLFit} report fold changes moderated by \code{prior.count=0.125} while the tests use unshrunken coefficients, which is why \code{decideTests(lfc=)} thresholds the wrong quantity (Section~\ref{sec:e-lfc}). DESeq2 does so after \code{lfcShrink}, by design.
+The difference is in the shrinkage itself. DESeq2's \code{results()} reports the MLE it tests, and \code{lfcShrink} shrinks by a fitted model, a heavy-tailed prior in apeglm~\cite{zhu2019} or an estimated unimodal prior in ashr~\cite{stephens2017}, with $s$-values available as a significance measure that matches the shrunken estimate. edgeR's fixed pseudo-count moderates low counts by a set amount, with no model of how uncertain each estimate is.
+Either kind of shrunken estimate is for ranking and display, not for deciding which genes changed by a large amount: selecting significant genes by fold change mixes two procedures and overstates the list. In the Bottomly data, 147 genes are significant with $|\log_2\mathrm{FC}|\ge1$ but \code{glmTreat(lfc=1)} calls 56 (Section~\ref{sec:e-lfc}); DESeq2's \code{lfcThreshold} and edgeR's \code{glmTreat} test that question directly (below).
+The default \code{lfcShrink} output for refit genes is a separate, real bug (Section~\ref{sec:shrink}).
+
+\paragraph{Genes with unusually high dispersion.}
+When shrinking dispersions, DESeq2 does not shrink a gene whose gene-wise estimate lies more than two residual standard deviations above the trend~\cite{love2014}, so a truly hypervariable gene is not forced toward the trend and called DE too easily.
+edgeR reaches a similar end through robust estimation of the prior degrees of freedom~\cite{phipson2016}, which works but is less transparent to a user.
+
+\subsection{Roughly equivalent}
+
+\paragraph{Normalization.}
+DESeq2's median-of-ratios~\cite{anders2010} and edgeR's trimmed mean of M-values (TMM)~\cite{robinson2010tmm} both assume that most genes are not DE and behave similarly in practice.
+
+\paragraph{The dispersion trend.}
+DESeq2's parametric trend $a_1/\mu+a_0$ is simple and, fitted on the natural scale, unbiased (Section~\ref{sec:local}), but it can misfit. edgeR's trend is more flexible, and in the QL pipeline the NB dispersion matters less because the QL dispersion absorbs the remaining variation.
+
+\paragraph{Testing against a fold-change threshold.}
+DESeq2's \code{lfcThreshold} and edgeR's \code{glmTreat}~\cite{mccarthy2009} both test an interval null hypothesis properly, instead of filtering significant genes by fold change.
+
+\paragraph{The default FDR.}
+DESeq2's \code{results()} uses 0.1 and edgeR's \code{decideTests} 0.05. This is a convention, but 0.1 combined with an anti-conservative test compounds the excess of false discoveries in small experiments.
+
+\subsection{Caveats}
+Several of DESeq2's choices, the Normal reference and the rejection-maximizing filter, increase power, which helps explain its good showing in benchmarks scored on sensitivity; part of that power consists of false positives.
+Neither package's modelling covers large samples well: with dozens of samples per group from human populations, where counts are not well described by a negative binomial model, both DESeq2 and edgeR can be anti-conservative, and a Wilcoxon rank-sum test controlled the FDR better~\cite{li2022}.
+Overall, in our analyses of the setting most users are in (few replicates, bulk data), edgeR's QL framework was better calibrated, while DESeq2's model-based shrinkage gives better effect-size estimates for ranking and display; whether an effect is large is a question for \code{lfcThreshold} or \code{glmTreat}.
+
+%======================================================================
+\section{What users can do}\label{sec:users}
+
+Tables~\ref{tab:users} and~\ref{tab:users-edger} list, by workflow, what each finding can change in the output and what a user can do now. They include only issues that can change results; the remedies are the ones evaluated in the sections cited, or settings documented by the packages.
+
+\begin{table}[!ht]\centering\scriptsize
+\caption{DESeq2: affected workflows, what can change in the output, and what users can do (DESeq2 1.55.3 and release 1.54.1).}\label{tab:users}
+\renewcommand{\arraystretch}{1.2}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{3.6cm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{4.4cm}r@{}}
+\toprule
+Workflow affected & What can change in the output & What users can do & Section\\
+\midrule
+Small experiments (2--3 replicates per group), default Wald test & More small $p$-values than nominal (1.6\% below 0.01 in a 3 vs.\ 3 simulation), so extra borderline calls & \code{useT=TRUE} was conservative in our 3 vs.\ 3 simulation (almost no $p<0.01$). Treat borderline calls with caution, or compare with edgeR's QL F-test or limma-voom & \ref{sec:wald}\\
+\code{fitType="local"}, or the automatic fallback to it when the parametric fit fails & Dispersions biased low; more small $p$-values (2.7\% below 0.01) and more calls (822 vs.\ 427 in a real 3 vs.\ 3) & Keep the default \code{"parametric"}. If it fails, avoid \code{"local"}; \code{"mean"} can serve as a sensitivity check (it was unbiased in our simulations, but these had a constant true dispersion, so they do not show that a flat trend fits real data) & \ref{sec:local}\\
+Standard DESeq2 LRT with an intercept-only reduced model (\code{reduced=\textasciitilde 1}), including the vignette's single-cell recipe & Reduced model not at its maximum, so LRT statistics too large: type~I 0.061 at 0.05 with widely varying size factors; few calls change in bulk data & No setting of the standard LRT avoids it. \code{fitType="glmGamPoi"} uses glmGamPoi's separately implemented quasi-likelihood test, which bypasses the shortcut (not evaluated here). Otherwise treat borderline single-cell LRT calls with caution & \ref{sec:lrt}\\
+\code{lfcShrink}, apeglm or normal, with $\ge7$ replicates per group and outliers replaced & Shrunken fold changes of refit genes can be inflated or reverse sign, also for significant genes & \code{useReplaced=TRUE} (1.54.1 and later), \code{type="ashr"}, or \code{minReplicatesForReplace=Inf} in \code{DESeq}; heed the sign-reversal warning & \ref{sec:shrink}\\
+\code{useT=TRUE} with $\ge7$ replicates per group and outliers replaced & Refit genes silently get Normal-reference $p$-values (up to $4\times$ too small) & \code{minReplicatesForReplace=Inf} in \code{DESeq} & \ref{sec:useT}\\
+Observation weights (e.g.\ ZINB-WaVE single-cell workflows) & \code{baseMean}, the dispersion trend and independent filtering understated; results change if the weights are rescaled & No setting avoids it. Do not rescale weights; expect filtering to differ from an unweighted analysis & \ref{sec:basemean}\\
+LRT with the default \code{minmu=0.5}, sparse genes & Negative LRT statistics, which receive $p=1$; low-count genes lose power. Conservative: no false positives created & For sparse single-cell data use \code{minmu=1e-6}, as the vignette recommends (this removed the negative statistics in our simulation); keep the default for bulk data & \ref{sec:minmu}\\
+Selecting genes by significance and fold change & List overstated relative to a test of the fold change & Use \code{lfcThreshold} in \code{results} & \ref{sec:notbugs}\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[!ht]\centering\scriptsize
+\caption{edgeR: affected workflows, what can change in the output, and what users can do (edgeR 5.1.3 and release 5.0.0 unless stated).}\label{tab:users-edger}
+\renewcommand{\arraystretch}{1.2}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{3.6cm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{4.4cm}r@{}}
+\toprule
+Workflow affected & What can change in the output & What users can do & Section\\
+\midrule
+edgeR~5: \code{estimateDisp} with a design, then \code{glmQLFit} or \code{glmFit} without one & Design silently replaced by \code{\textasciitilde group}; batch and other terms dropped (874 instead of 1638 DE genes) & Pass \code{design} to every function & \ref{sec:e-design}\\
+Released 5.0.0: \code{decideTests} on \code{exactTest} results & Significant genes are labelled \code{Sig} (+1) and lose their direction; any \code{lfc}~$>0$ removes all calls & Apply BH to the \code{exactTest} $p$-values (\code{p.adjust(..., "BH")}) for significance and take the direction from the sign of \code{logFC}, or use a version with the fix (5.1.3) & \ref{sec:e-dtexact}\\
+\code{decideTests} with \code{lfc=} after a GLM or QL fit, or any selection of genes by significance and \code{logFC} & Cutoff applied to the \code{prior.count}-shrunk fold change, not the tested one (1 gene of 148 in our data); selecting by fold change overstates the list (147 vs.\ 56 genes at $|\log_2\mathrm{FC}|\ge1$) & Use \code{glmTreat}, as the documentation advises & \ref{sec:e-lfc}\\
+edgeR~5: \code{glmQLFit} with \code{top.proportion} or \code{keep.unit.mat} & Argument silently ignored & Remove it; it no longer has an effect & \ref{sec:e-topprop}\\
+\code{estimateDisp} with \code{trend.method="none"} when \code{min.row.sum} removes genes (edgeR~4 and 5) & Error (``non-conformable arrays'') & Keep only rows with \code{rowSums(y\$counts) >= min.row.sum} before calling \code{estimateDisp} (\code{filterByExpr} uses a different criterion) & \ref{sec:discussion}\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\clearpage
+\printbibliography
+
+\end{document}
