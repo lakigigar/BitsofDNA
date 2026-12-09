@@ -1,0 +1,9 @@
+/.venv/
+/vendor
+/AdaFDRpaper_data
+/reruns/
+/figures/
+/.pytest_cache/
+/.DS_Store
+__pycache__/
+/lean/.lake/

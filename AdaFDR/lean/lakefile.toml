@@ -1,0 +1,11 @@
+name = "adafdr_counterexample"
+defaultTargets = ["AdaFDRCounterexample"]
+
+[[require]]
+name = "Mathlib"
+git = "https://github.com/leanprover-community/mathlib4"
+rev = "efd0084ee562613182a421b2869ec9f0c368c30e"
+
+[[lean_lib]]
+name = "AdaFDRCounterexample"
+globs = ["AdaFDRCounterexample", "AdaFDRCounterexample.LinkedPairs"]

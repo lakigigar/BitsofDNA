@@ -1,0 +1,3 @@
+rho=0.0 N=10000 pairs=500 singletons=9000 reps=20 released_FDR=0.1177 SE=0.0104 released_R=91.2 Rescue_FDR=0.0455 Rescue_R=33.8 guarded_calls=1605 seconds=56.8
+rho=0.5 N=10000 pairs=500 singletons=9000 reps=20 released_FDR=0.1186 SE=0.0071 released_R=164.8 Rescue_FDR=0.0997 Rescue_R=98.0 guarded_calls=2078 seconds=63.3
+rho=0.9 N=10000 pairs=500 singletons=9000 reps=20 released_FDR=0.1018 SE=0.0072 released_R=173.1 Rescue_FDR=0.0678 Rescue_R=74.5 guarded_calls=2144 seconds=60.7
